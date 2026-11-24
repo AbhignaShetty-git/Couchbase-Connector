@@ -82,7 +82,7 @@ in shell history and `ps` output.
 ## Publishing the connector to Boomi
 
 ```bash
-cp .env.example .env && $EDITOR .env   # fill in BOOMI_ACCOUNT_ID / BOOMI_USER / BOOMI_API_TOKEN -- .env is gitignored
+cp .env.example .env   # fill in BOOMI_ACCOUNT_ID / BOOMI_USER / BOOMI_API_TOKEN -- .env is gitignored
 
 cd connector-couchbase
 ./gradlew build
