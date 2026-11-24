@@ -1,0 +1,117 @@
+// Structured after the officially-referenced Boomi/Dell reference connector
+// (github.com/pravega/boomi-connector) rather than the com.boomi.connector
+// Gradle plugin: that plugin's exact task names/DSL for this SDK line were
+// not verifiable offline, whereas this "plain java + distribution zip"
+// layout is a real, building project against the same public SDK repo.
+plugins {
+    id 'java'
+    id 'distribution'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = "Connector SDK Repository"
+        url = "https://boomisdk.s3.amazonaws.com/releases"
+    }
+}
+
+group = "com.couchbase"
+description = "Boomi Couchbase Connector (KV upsert/get/delete + parameterized SQL++ query)"
+version = releaseVersion
+
+// Gradle 9 removed the project-level sourceCompatibility/targetCompatibility
+// properties; they live on the java extension now. Still Java 8 bytecode: the
+// Atom this connector loads into runs a Java 8-era JVM.
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+dependencies {
+    // Provided by the Atom at runtime -- never shipped in the CAR.
+    compileOnly "com.boomi.commonsdk:common-sdk:${boomiCommonSdkVersion}"
+    compileOnly "com.boomi.connsdk:connector-sdk-api:${boomiConnectorVersion}"
+    compileOnly "com.boomi.util:boomi-util:${boomiUtilVersion}"
+
+    // strictClassLoading=true (see connector-config.xml) means everything
+    // below rides inside the CAR instead of relying on Atom-provided copies.
+    implementation "com.couchbase.client:java-client:${couchbaseClientVersion}"
+
+    // connector-sdk-util rides INSIDE the CAR, so its own dependencies have to
+    // as well. common-sdk and connector-sdk-api stay excluded on purpose: those
+    // are the SDK API the Atom itself provides and hands across the classloader
+    // boundary, and a second copy inside the CAR would split their type identity.
+    //
+    // boomi-util is NOT in that Atom-provided set, and strictClassLoading="true"
+    // (connector-config.xml) means there is no fallback to the Atom's own /lib.
+    // Excluding it therefore compiled and packaged cleanly, uploaded cleanly, and
+    // then failed only at execution time, inside SizeLimitedUpdateOperation's
+    // static initializer -- CouchbaseUpsertOperation's superclass:
+    //     NoClassDefFoundError: com/boomi/util/ByteUnit
+    // Once that initializer has failed once, every later load of the subclass
+    // reports the far less informative
+    //     NoClassDefFoundError: Could not initialize class
+    //         com.couchbase.boomi.connector.CouchbaseUpsertOperation
+    // which names neither boomi-util nor ByteUnit. connector-sdk-util references
+    // ten com.boomi.util.* classes in total (Args, ByteUnit, ClassUtil,
+    // CollectionUtil, ExecutorUtil, IOUtil, LogUtil, StreamUtil, StringUtil,
+    // XMLUtil), so bundling the jar is the fix, not vendoring one class.
+    implementation("com.boomi.connsdk:connector-sdk-util:${boomiConnectorVersion}") {
+        exclude group: 'com.boomi.commonsdk', module: 'common-sdk'
+        exclude group: 'com.boomi.connsdk', module: 'connector-sdk-api'
+    }
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testImplementation "com.boomi.connsdk:connector-sdk-test-util:${boomiConnectorVersion}"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// Packages the CAR payload: META-INF/connector-config.xml,
+// META-INF/connector-descriptor.xml, and a plain META-INF/MANIFEST.MF (the
+// ConnectorArchive/upload endpoint reads Display-Name/Classification off
+// that last one) -- confirmed against a live upload attempt, which failed
+// with "Expecting config file to be located at META-INF/connector-
+// descriptor.xml in the archive file" until this file was added there too
+// (the reference project at github.com/pravega/boomi-connector only
+// copies connector-config.xml into META-INF/ explicitly and relies on
+// connector-descriptor.xml riding inside its jar's classpath resources --
+// that apparently does NOT satisfy this endpoint's own archive-layout
+// check, whatever the Atom's own runtime loader accepts). Third-party
+// jars (Couchbase SDK, Reactor, etc.) go under lib/, this connector's own
+// classes+resources as a jar under lib/ too. Upload the resulting zip via
+// the Connector Deployment API's ConnectorArchive/upload endpoint (see
+// docs/connector-deployment-research.md (repo root), section 1) -- keep
+// visibility PRIVATE, then share it as a Resource to the child account
+// group.
+// The ConnectorArchive/upload endpoint reads the descriptor from the ARCHIVE
+// ROOT -- META-INF/connector-descriptor.xml, not
+// <anything>/META-INF/connector-descriptor.xml (see README, "Deploying": this
+// is the 500 that took three upload attempts to pin down). Gradle's
+// distribution plugin nests every entry under "<baseName>-<version>/" by
+// default, which puts the descriptor exactly one level too deep and
+// reproduces that 500. Strip the leading directory so the archive is flat.
+tasks.named('distZip') {
+    includeEmptyDirs = false
+    eachFile { it.path = it.path.replaceFirst('^[^/]+/', '') }
+}
+
+distributions {
+    main {
+        contents {
+            into('META-INF') {
+                from(project.file('src/main/resources/connector-config.xml'))
+                from(project.file('src/main/resources/connector-descriptor.xml'))
+                from(project.file('src/main/resources/MANIFEST.MF'))
+            }
+            into('lib') {
+                from configurations.runtimeClasspath
+                from jar
+            }
+        }
+    }
+}

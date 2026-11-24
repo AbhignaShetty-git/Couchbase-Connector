@@ -1,0 +1,493 @@
+{
+  "folder": "Holocron/CDC",
+  "_comment": [
+    "The full CDC pipeline from course Module 7, generated end to end.",
+    "No templates, no manual UI step: profiles, map and process are all built",
+    "from this file. Components are applied top to bottom and later entries",
+    "reference earlier ones as ${<key>_id}. Secrets use ${env:VAR}."
+  ],
+  "components": [
+    {
+      "key": "pg_conn",
+      "kind": "connection",
+      "name": "PG-Shop",
+      "connectorType": "officialboomi-X3979C-dbv2da-prod",
+      "fields": {
+        "url": "jdbc:postgresql://pg-lab:5432/shop",
+        "className": "org.postgresql.Driver",
+        "username": "postgres",
+        "password": "${env:PGPASSWORD}"
+      },
+      "_comment": "connectorType is the connector's opaque published ID, not a friendly name. Discover yours with: python3 -m boomictl connectors --filter database"
+    },
+    {
+      "key": "pg_profile",
+      "kind": "profile.db",
+      "name": "PG-Order",
+      "_comment": "Column order MUST match the SELECT list in pg_get. Boomi maps result columns positionally as well as by name.",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "customer_id",
+          "type": "character"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "status",
+          "type": "character"
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "format": "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
+        },
+        {
+          "name": "is_deleted",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "key": "pg_get",
+      "kind": "operation",
+      "name": "PG-Get-Changed-Orders",
+      "connectorType": "officialboomi-X3979C-dbv2da-prod",
+      "action": "EXECUTE",
+      "fields": {
+        "GetType": "Dynamic Get",
+        "query": "SELECT id, customer_id, total, status, updated_at, is_deleted FROM orders WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 5000",
+        "maxRows": 5000
+      },
+      "_comment": "Field ids come from the connector's own descriptor, read off the Atom at work/connector/<connector>/META-INF/connector-descriptor.xml. GET is types=EXECUTE customTypeId=GET, and the SQL field is 'query', not 'statement'.",
+      "customAction": "GET",
+      "objectType": "orders",
+      "responseProfile": "pg_profile"
+    },
+    {
+      "key": "cb_profile",
+      "kind": "profile.json",
+      "name": "CB-Order",
+      "_comment": "The {key, value} envelope buildBatchUpsert.groovy expects.",
+      "profileFields": {
+        "key": "character",
+        "value": {
+          "id": "number",
+          "customer_id": "character",
+          "total": "number",
+          "status": "character",
+          "_meta": {
+            "src": "character",
+            "op": "character",
+            "lsn": "number",
+            "deleted": "boolean",
+            "ingestedAt": "character"
+          }
+        }
+      }
+    },
+    {
+      "key": "pg_to_cb_map",
+      "kind": "map",
+      "name": "Map-PGOrder-to-CBOrder",
+      "sourceProfile": "pg_profile",
+      "destProfile": "cb_profile",
+      "_comment": [
+        "Functions run between source and destination. Each has a local key",
+        "that mappings reference via fromFunction."
+      ],
+      "functions": [
+        {
+          "key": "build_key",
+          "type": "StringConcat",
+          "_comment": "order::<id>. Deterministic on IDENTITY, never on content -- a content hash would change on every UPDATE and accumulate one document per version.",
+          "inputs": [
+            {
+              "value": "order::"
+            },
+            {
+              "from": "id"
+            }
+          ],
+          "config": {
+            "delimiter": ""
+          }
+        },
+        {
+          "key": "op_code",
+          "type": "Scripting",
+          "_comment": "Boomi has no UserDefined function class -- custom logic is a Scripting function. is_deleted arrives as character because database profiles have no boolean type.",
+          "inputs": [
+            {
+              "from": "is_deleted"
+            }
+          ],
+          "config": {
+            "language": "groovy",
+            "script": "result = (input1 == 'true' || input1 == 't') ? 'd' : 'u'"
+          }
+        },
+        {
+          "key": "lsn_epoch",
+          "type": "Scripting",
+          "_comment": "No DateToEpoch function exists in any category; this is Scripting.",
+          "inputs": [
+            {
+              "from": "updated_at"
+            }
+          ],
+          "config": {
+            "language": "groovy",
+            "script": "result = java.time.Instant.parse(input1).toEpochMilli().toString()"
+          }
+        },
+        {
+          "key": "ingested_at",
+          "type": "CurrentDate",
+          "inputs": [
+            {
+              "value": "now"
+            }
+          ],
+          "config": {
+            "format": "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "timezone": "UTC"
+          }
+        }
+      ],
+      "mappings": [
+        {
+          "fromFunction": "build_key",
+          "to": "key"
+        },
+        {
+          "from": "id",
+          "to": "value/id"
+        },
+        {
+          "from": "customer_id",
+          "to": "value/customer_id"
+        },
+        {
+          "from": "total",
+          "to": "value/total"
+        },
+        {
+          "from": "status",
+          "to": "value/status"
+        },
+        {
+          "default": "postgres.public.orders",
+          "to": "value/_meta/src"
+        },
+        {
+          "fromFunction": "op_code",
+          "to": "value/_meta/op"
+        },
+        {
+          "fromFunction": "lsn_epoch",
+          "to": "value/_meta/lsn"
+        },
+        {
+          "from": "is_deleted",
+          "to": "value/_meta/deleted"
+        },
+        {
+          "fromFunction": "ingested_at",
+          "to": "value/_meta/ingestedAt"
+        }
+      ]
+    },
+    {
+      "key": "cb_conn",
+      "kind": "connection",
+      "name": "CB-Capella",
+      "connectorType": "http",
+      "fields": {
+        "url": "${env:CB_BASE_URL}",
+        "authType": "BASIC",
+        "username": "${env:CB_USER}",
+        "password": "${env:CB_PASSWORD}"
+      },
+      "_comment": "Run: python3 -m boomictl connectors --filter http"
+    },
+    {
+      "key": "cb_exec",
+      "kind": "operation",
+      "name": "CB-SQLPP-Execute",
+      "connectorType": "http",
+      "action": "EXECUTE",
+      "fields": {
+        "connectionId": "${cb_conn_id}",
+        "method": "POST",
+        "resourcePath": "/query/service",
+        "contentType": "application/json"
+      },
+      "_comment": "Capella fronts the query service at /_p/query/query/service; a directly-reachable Couchbase Server serves /query/service. Wrong path = HTTP 404, which assertQuerySuccess.groovy catches as a non-JSON body.",
+      "customAction": "SEND"
+    },
+    {
+      "key": "watermark",
+      "kind": "processproperty",
+      "name": "CDC_Watermark",
+      "propertyName": "CDC_Watermark",
+      "dataType": "datetime",
+      "default": "1970-01-01T00:00:00Z",
+      "persist": true
+    },
+    {
+      "key": "process",
+      "kind": "process",
+      "name": "CDC-Orders-Watermark-to-Couchbase",
+      "_comment": [
+        "The DAG. Coordinates are derived by longest-path levelling, so the",
+        "generated canvas reads left to right when someone opens it to debug.",
+        "The generator rejects cycles, unreachable shapes, and non-terminal",
+        "dead ends before anything is sent."
+      ],
+      "nodes": [
+        {
+          "id": "start",
+          "type": "start",
+          "config": {
+            "startType": "schedule",
+            "cron": "0 * * * * ?"
+          }
+        },
+        {
+          "id": "read_watermark",
+          "type": "properties",
+          "config": {
+            "properties": [
+              {
+                "fromComponentId": "${watermark_id}",
+                "toDynamicProcessProperty": "wm",
+                "propertyId": "dynamicdocument"
+              }
+            ]
+          }
+        },
+        {
+          "id": "pg_query",
+          "type": "connectoraction",
+          "config": {
+            "connectionId": "${pg_conn_id}",
+            "operationId": "${pg_get_id}",
+            "actionType": "GET",
+            "parameters": [
+              {
+                "key": "wm",
+                "sourceType": "dynamicProcessProperty",
+                "sourceValue": "wm"
+              }
+            ]
+          }
+        },
+        {
+          "id": "map_to_cb",
+          "type": "map",
+          "config": {
+            "mapId": "${pg_to_cb_map_id}"
+          }
+        },
+        {
+          "id": "batch",
+          "type": "flowcontrol",
+          "config": {
+            "chunks": 500,
+            "chunkStyle": "threadOnly"
+          }
+        },
+        {
+          "id": "build_upsert",
+          "type": "dataprocess",
+          "config": {
+            "scripts": [
+              {
+                "language": "groovy2",
+                "source": "${file:scripts/buildBatchUpsert.groovy}"
+              }
+            ]
+          }
+        },
+        {
+          "id": "trycatch",
+          "type": "trycatch"
+        },
+        {
+          "id": "cb_write",
+          "type": "connectoraction",
+          "config": {
+            "connectionId": "${cb_conn_id}",
+            "operationId": "${cb_exec_id}",
+            "actionType": "SEND"
+          }
+        },
+        {
+          "id": "assert_success",
+          "type": "dataprocess",
+          "_comment": "MANDATORY. Couchbase returns HTTP 200 on a FAILED statement; the error is in the body. Without this the Try/Catch never fires and the watermark advances past a lost batch.",
+          "config": {
+            "scripts": [
+              {
+                "language": "groovy2",
+                "source": "${file:scripts/assertQuerySuccess.groovy}"
+              }
+            ]
+          }
+        },
+        {
+          "id": "advance_watermark",
+          "type": "properties",
+          "_comment": "Only reached after Couchbase confirmed success. Advancing earlier loses a failed batch with no trace.",
+          "config": {
+            "properties": [
+              {
+                "fromDynamicProcessProperty": "BATCH_MAX_LSN",
+                "name": "CDC_Watermark",
+                "propertyId": "dynamicdocument",
+                "persist": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "dlq_record",
+          "type": "dataprocess",
+          "config": {
+            "scripts": [
+              {
+                "language": "groovy2",
+                "source": "${file:scripts/buildDlqRecord.groovy}"
+              }
+            ]
+          }
+        },
+        {
+          "id": "dlq_write",
+          "type": "connectoraction",
+          "config": {
+            "connectionId": "${cb_conn_id}",
+            "operationId": "${cb_exec_id}",
+            "actionType": "SEND"
+          }
+        },
+        {
+          "id": "notify_failure",
+          "type": "notify",
+          "config": {
+            "level": "error",
+            "message": "CDC batch failed; watermark NOT advanced"
+          }
+        },
+        {
+          "id": "stop_ok",
+          "type": "stop"
+        },
+        {
+          "id": "stop_err",
+          "type": "stop"
+        }
+      ],
+      "edges": [
+        [
+          "start",
+          "read_watermark"
+        ],
+        [
+          "read_watermark",
+          "pg_query"
+        ],
+        [
+          "pg_query",
+          "map_to_cb"
+        ],
+        [
+          "map_to_cb",
+          "batch"
+        ],
+        [
+          "batch",
+          "build_upsert"
+        ],
+        [
+          "build_upsert",
+          "trycatch"
+        ],
+        [
+          "trycatch",
+          "cb_write",
+          "try"
+        ],
+        [
+          "trycatch",
+          "dlq_record",
+          "catch"
+        ],
+        [
+          "cb_write",
+          "assert_success"
+        ],
+        [
+          "assert_success",
+          "advance_watermark"
+        ],
+        [
+          "advance_watermark",
+          "stop_ok"
+        ],
+        [
+          "dlq_record",
+          "dlq_write"
+        ],
+        [
+          "dlq_write",
+          "notify_failure"
+        ],
+        [
+          "notify_failure",
+          "stop_err"
+        ]
+      ],
+      "_comment_extensions": [
+        "Which connection fields tenants may override per environment.",
+        "Applied as a second pass: boomictl saves the process, reads back the",
+        "processOverrides scaffold Boomi generates (every field, label and",
+        "xpath included, all overrideable=false), flips these to true, and",
+        "updates. Emitting the block up front does not work -- Boomi returns",
+        "200 and silently discards a ConnectionOverride whose fields lack the",
+        "platform-supplied label/xpath.",
+        "",
+        "Nothing appears in Manage -> Environment Extensions until this is",
+        "set AND a package containing it is deployed."
+      ],
+      "extensions": {
+        "connections": {
+          "pg_conn": [
+            "url",
+            "username",
+            "password"
+          ],
+          "cb_conn": [
+            "url",
+            "user",
+            "password"
+          ]
+        }
+      },
+      "stopProcessingIfZeroDocuments": true,
+      "_comment_empty_batch": "An empty poll ends the process via the stopProcessingIfZeroDocuments attribute above, not via a decision shape. Boomi has no document-count decision operand: modelling it as one yields <staticparameter/> operands with no value, which save cleanly and then fail at runtime with 'There was an error parsing the properties of the Decision shape.'",
+      "_comment_name": "Distinct from the slot and kafka variants ON PURPOSE. boomictl matches an existing component BY NAME, so two manifests sharing a process name silently overwrite each other's shape graph."
+    }
+  ],
+  "deploy": {
+    "component": "process",
+    "packageVersion": "v11-ext",
+    "environment": "${env:BOOMI_ENVIRONMENT}"
+  }
+}

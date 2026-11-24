@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  strictClassLoading="true": everything this connector needs (Couchbase Java
+  SDK, Reactor, its shaded Netty/Jackson under com.couchbase.client.core.deps)
+  rides inside the CAR instead of resolving against the Atom's own /lib.
+  This is the isolation layer described in
+  docs/connector-deployment-research.md (repo root), section 4, combined
+  with Couchbase SDK 3.x's own shading; together they are the "double
+  isolation" that document recommends.
+-->
+<GenericConnector sdkApiVersion="2.31.0" strictClassLoading="true">
+    <connectorClassName>com.couchbase.boomi.connector.CouchbaseConnector</connectorClassName>
+</GenericConnector>
