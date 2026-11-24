@@ -13,6 +13,8 @@ done
 ## Uploading
 
 ```bash
+cp ../.env.example ../.env && $EDITOR ../.env   # fill in BOOMI_ACCOUNT_ID / BOOMI_USER / BOOMI_API_TOKEN -- .env is gitignored, skip if you already have one
+
 set -a; . ../.env; set +a
 python3 scripts/publish_icon.py couchbase-IA7NMW-couch2-dev --execute
 ```

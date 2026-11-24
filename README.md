@@ -82,9 +82,11 @@ in shell history and `ps` output.
 ## Publishing the connector to Boomi
 
 ```bash
+cp .env.example .env && $EDITOR .env   # fill in BOOMI_ACCOUNT_ID / BOOMI_USER / BOOMI_API_TOKEN -- .env is gitignored
+
 cd connector-couchbase
 ./gradlew build
-set -a; . ../.env; set +a    # BOOMI_ACCOUNT_ID / BOOMI_USER / BOOMI_API_TOKEN
+set -a; . ../.env; set +a
 python3 scripts/publish_connector.py build/distributions/boomi-couchbase-connector-<version>.zip --execute
 python3 scripts/publish_icon.py <classificationType> --execute
 ```
