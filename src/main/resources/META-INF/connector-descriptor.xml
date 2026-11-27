@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GenericConnectorDescriptor requireConnectionForBrowse="true">
+
+    <!-- Connection fields (6). The platform supports <section> tabs (max 3) via sectionId; we keep one default tab. -->
+    <field id="connectionString" label="Connection String" type="string">
+        <helpText>Couchbase connection string, for example couchbases://host (TLS) or couchbase://host (no TLS).</helpText>
+    </field>
+    <field id="authType" label="Authentication Type" type="string" displayType="list">
+        <helpText>How the connector proves its identity to Couchbase. Username and Password is the usual choice. Certificate uses a client certificate, which the Couchbase cluster must be set up to accept.</helpText>
+        <defaultValue>usernamePassword</defaultValue>
+        <allowedValue label="Username and Password"><value>usernamePassword</value></allowedValue>
+        <allowedValue label="Certificate"><value>certificate</value></allowedValue>
+    </field>
+    <field id="username" label="Username" type="string">
+        <helpText>Couchbase user with read and write access to the target bucket, scope, and collection.</helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>usernamePassword</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="password" label="Password" type="password">
+        <helpText>Password for the Couchbase user.</helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>usernamePassword</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="clientCertificate" label="Client Certificate" type="privatecertificate">
+        <helpText>Client certificate and private key for Certificate authentication. Use a connection string that starts with couchbases:// so TLS is used.</helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>certificate</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="bucket" label="Default Bucket" type="string">
+        <helpText>Name of the bucket that operations use by default.</helpText>
+    </field>
+    <field id="scope" label="Scope" type="string">
+        <helpText>Name of the scope inside the bucket. Enter _default if your documents are not in a named scope. If left blank, the connector uses _default.</helpText>
+    </field>
+    <field id="collection" label="Collection" type="string">
+        <helpText>Name of the collection inside the scope. Enter _default if your documents are not in a named collection. If left blank, the connector uses _default.</helpText>
+    </field>
+    <field id="targetDocumentStructure" label="Target Document Structure (sample JSON)" type="string" displayType="textarea">
+        <helpText>Sample of the JSON document shape to write, for example {"id": 0, "name": ""}. Used as a reference for mapping and documentation; the connector does not enforce it.</helpText>
+    </field>
+    <!-- Test Connection button. CUSTOM routes it to the browser's ConnectionTester.testConnection(). -->
+    <testConnection method="CUSTOM"/>
+
+    <!-- Create: the document key is read from the input document's 'id' field.
+         Durability Level sets how many copies must confirm the write before it counts as saved. -->
+    <operation types="CREATE" supportsBrowse="true">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>majority</defaultValue>
+            <allowedValue label="None (fastest)"><value>none</value></allowedValue>
+            <allowedValue label="Majority (recommended)"><value>majority</value></allowedValue>
+            <allowedValue label="Majority + persist"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="Persist to majority (safest)"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="treatExistingAsUpsert" label="Treat Already-Existing as Upsert" type="boolean">
+            <helpText>When on, a document whose key already exists is replaced instead of failing. Create then writes the document whether or not it already exists, which is what an upsert does.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="rejectDuplicateKeys" label="Reject Duplicate Keys" type="boolean">
+            <helpText>When on, if two input documents in the same batch have the same key, the second one is rejected. This stops a batch from silently overwriting a record with a second copy.</helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="returnApplicationErrors" label="Return Application Errors" type="boolean">
+            <helpText>When on, a document that fails is returned as an error result and the rest of the batch still runs. When off, the first failed document stops the operation.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (seconds)" type="integer">
+            <helpText>How many seconds one key-value read or write may wait before it fails. Default 10.</helpText>
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>When on, the whole batch is written in one Couchbase transaction. Either every document is written or none is. If one document fails, the others are rolled back.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeout" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>How many seconds a transaction may run before Couchbase cancels it. Only used when Use Transaction is on. Default 120.</helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Upsert: the key is read from the input document's 'id' field. Writes whether or not the document exists. -->
+    <operation types="UPSERT" supportsBrowse="true">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>majority</defaultValue>
+            <allowedValue label="None (fastest)"><value>none</value></allowedValue>
+            <allowedValue label="Majority (recommended)"><value>majority</value></allowedValue>
+            <allowedValue label="Majority + persist"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="Persist to majority (safest)"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="rejectDuplicateKeys" label="Reject Duplicate Keys" type="boolean">
+            <helpText>When on, if two input documents in the same batch have the same key, the second one is rejected.</helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="returnApplicationErrors" label="Return Application Errors" type="boolean">
+            <helpText>When on, a document that fails is returned as an error result and the rest of the batch still runs. When off, the first failed document stops the operation.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (seconds)" type="integer">
+            <helpText>How many seconds one key-value write may wait before it fails. Default 10.</helpText>
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>When on, the whole batch is written in one Couchbase transaction. Either every document is written or none is.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeout" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>How many seconds a transaction may run before Couchbase cancels it. Only used when Use Transaction is on. Default 120.</helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Retrieve: the document key comes from the 'id' operation property.
+         overrideable="true" lets users set it per document in the shape's Dynamic Operation Properties tab. -->
+    <operation types="GET" supportsBrowse="true">
+        <field id="id" label="Document Key" type="string" overrideable="true">
+            <helpText>Key of the document to retrieve. Required: a document without a key fails with APPLICATION_ERROR.</helpText>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (seconds)" type="integer">
+            <helpText>How many seconds the read may wait before it fails. Default 10.</helpText>
+            <defaultValue>10</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Update: the document key comes from the 'id' operation property. Adds durability, Check CAS, and Partial Update. -->
+    <operation types="UPDATE" supportsBrowse="true">
+        <field id="id" label="Document Key" type="string" overrideable="true">
+            <helpText>Key of the document to update. Required: a document without a key fails with APPLICATION_ERROR.</helpText>
+        </field>
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>majority</defaultValue>
+            <allowedValue label="None (fastest)"><value>none</value></allowedValue>
+            <allowedValue label="Majority (recommended)"><value>majority</value></allowedValue>
+            <allowedValue label="Majority + persist"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="Persist to majority (safest)"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="checkCas" label="Check CAS" type="boolean">
+            <helpText>When on, the update is rejected if the document changed after it was read. The CAS value is taken from the input document's 'cas' field, so map it in from the CAS value of an earlier result. The field is removed before the document is written.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="partialUpdate" label="Partial Update" type="boolean">
+            <helpText>When on, only the top-level fields in the input document are changed, and the other fields stay as they are. When off, the whole document is replaced. The document must already exist.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="rejectDuplicateKeys" label="Reject Duplicate Keys" type="boolean">
+            <helpText>When on, if two input documents in the same batch have the same key, the second one is rejected.</helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="returnApplicationErrors" label="Return Application Errors" type="boolean">
+            <helpText>When on, a document that fails is returned as an error result and the rest of the batch still runs. When off, the first failed document stops the operation.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (seconds)" type="integer">
+            <helpText>How many seconds one key-value write may wait before it fails. Default 10.</helpText>
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>When on, the whole batch is written in one Couchbase transaction. Either every document is updated or none is. Partial Update and Check CAS cannot be used with this setting.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeout" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>How many seconds a transaction may run before Couchbase cancels it. Only used when Use Transaction is on. Default 120.</helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Delete: the document key comes from the 'id' operation property. Adds durability and Check CAS. -->
+    <operation types="DELETE" supportsBrowse="true">
+        <field id="id" label="Document Key" type="string" overrideable="true">
+            <helpText>Key of the document to delete. Required: a document without a key fails with APPLICATION_ERROR.</helpText>
+        </field>
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>majority</defaultValue>
+            <allowedValue label="None (fastest)"><value>none</value></allowedValue>
+            <allowedValue label="Majority (recommended)"><value>majority</value></allowedValue>
+            <allowedValue label="Majority + persist"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="Persist to majority (safest)"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="checkCas" label="Check CAS" type="boolean">
+            <helpText>When on, the delete is rejected if the document changed after it was read. Enter the CAS value in the CAS field below.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="cas" label="CAS" type="string">
+            <helpText>The CAS value to check against, used only when Check CAS is on. Use the CAS value from an earlier result, such as the CAS tracked property.</helpText>
+        </field>
+        <field id="rejectDuplicateKeys" label="Reject Duplicate Keys" type="boolean">
+            <helpText>When on, if two input documents in the same batch have the same key, the second one is rejected.</helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="returnApplicationErrors" label="Return Application Errors" type="boolean">
+            <helpText>When on, a document that fails is returned as an error result and the rest of the batch still runs. When off, the first failed document stops the operation.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (seconds)" type="integer">
+            <helpText>How many seconds one key-value delete may wait before it fails. Default 10.</helpText>
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>When on, the whole batch is deleted in one Couchbase transaction. Either every document is deleted or none is. Check CAS cannot be used with this setting.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeout" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>How many seconds a transaction may run before Couchbase cancels it. Only used when Use Transaction is on. Default 120.</helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Query: runs the SQL++ statement and returns one JSON result per row, paged by pageSize. -->
+    <operation types="QUERY" supportsBrowse="true">
+        <field id="query" label="SQL++ Query" type="string" displayType="textarea">
+            <helpText>SQL++ (N1QL) statement to run. Do not include LIMIT or OFFSET; the connector adds them. Add an ORDER BY for stable paging.</helpText>
+        </field>
+        <field id="pageSize" label="Page Size" type="integer">
+            <helpText>Rows fetched per page, from 1 to 10000. Each page is one query round trip.</helpText>
+            <defaultValue>100</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Tracked properties set by the connector on each document result (see CouchbaseConnection.resultPayload / documentPayload). -->
+    <trackedProperty id="documentKey" label="Document Key"/>
+    <trackedProperty id="cas" label="CAS"/>
+
+</GenericConnectorDescriptor>
