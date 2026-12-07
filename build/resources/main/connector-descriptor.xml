@@ -1,0 +1,479 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Connection fields, plus one operation block per action type. Browse always
+  runs on the Atom against these same credentials (requireConnectionForBrowse
+  ="true"), which is why "Query System Catalog" is a mandatory RBAC role
+  below, not just "Query Select"; see README.md, "RBAC on the Couchbase
+  user".
+-->
+<GenericConnectorDescriptor requireConnectionForBrowse="true">
+    <description>
+        Couchbase connector backed by the Couchbase Java SDK: KV upsert/get/delete
+        (sink and single-document source) plus a parameterized SQL++ query
+        operation (source), instead of hand-built N1QL over the generic HTTP
+        connector.
+    </description>
+
+    <field id="connectionString" label="Connection String" type="string">
+        <helpText>
+            couchbases://host (TLS, recommended) or couchbase://host (non-TLS,
+            lab/dev only). Multiple seed nodes may be comma-separated per the
+            Couchbase Java SDK's connection string syntax.
+        </helpText>
+    </field>
+    <field id="authType" label="Auth Type" type="string" displayType="list">
+        <helpText>
+            How the connector proves its identity to Couchbase. Basic uses a username
+            and password. Client Certificate authentication uses an x509 client
+            certificate, which the cluster must accept (needs a couchbases:// connection
+            string, so TLS is on).
+        </helpText>
+        <defaultValue>usernamePassword</defaultValue>
+        <allowedValue label="Basic"><value>usernamePassword</value></allowedValue>
+        <allowedValue label="Client Certificate authentication"><value>certificate</value></allowedValue>
+    </field>
+    <field id="username" label="Username" type="string">
+        <helpText>
+            Couchbase RBAC username. Grant Query Select on the target
+            keyspace(s) and Query System Catalog (so Browse can read
+            system:indexes); do NOT grant Query Use Sequential Scans and do
+            NOT create a primary index on production keyspaces -- see
+            README.md, "RBAC on the Couchbase user".
+        </helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>usernamePassword</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="password" label="Password" type="password">
+        <helpText>
+            Set a placeholder here and override per environment via the
+            Platform API EnvironmentExtensions object (usesEncryption=true),
+            so no real credential lives in the shared connector template --
+            see docs/connector-deployment-research.md (repo root), section 5.
+        </helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>usernamePassword</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="clientCertificate" label="Client Certificate" type="privatecertificate">
+        <helpText>
+            Client certificate and private key for Certificate authentication. The
+            connection string must start with couchbases:// so TLS is used.
+        </helpText>
+        <visibilityCondition><valueCondition fieldId="authType"><value>certificate</value></valueCondition></visibilityCondition>
+    </field>
+    <field id="authLocation" label="Auth Location" type="string" displayType="list">
+        <helpText>
+            Where the credentials come from. Local: the Username, Password or Client Certificate
+            fields on this connection.
+        </helpText>
+        <defaultValue>local</defaultValue>
+        <allowedValue label="Local"><value>local</value></allowedValue>
+    </field>
+    <field id="useSsl" label="Use SSL" type="boolean">
+        <helpText>
+            Encrypts the connection between the connector and Couchbase. Must be on when the
+            Connection String starts with couchbases://, and must be on for Client Certificate
+            authentication.
+        </helpText>
+        <defaultValue>false</defaultValue>
+    </field>
+    <field id="trustedCertificatesPath" label="Trusted Certificates Path" type="string">
+        <helpText>
+            Optional. Path on the Atom to a file with the CA certificate that signed the Couchbase
+            server certificate. Needs Use SSL on. Leave empty to use the default trust.
+        </helpText>
+    </field>
+    <field id="defaultKvTimeout" label="KV Timeout (milliseconds)" type="integer">
+        <helpText>
+            Default time, in milliseconds, for one key-value call. An operation's own KV Timeout
+            overrides it. Default 2500.
+        </helpText>
+        <defaultValue>2500</defaultValue>
+    </field>
+    <field id="defaultQueryTimeout" label="Query Timeout (seconds)" type="integer">
+        <helpText>
+            Default time, in seconds, for a query. The Query operation's own Query Timeout
+            overrides it. Default 75.
+        </helpText>
+        <defaultValue>75</defaultValue>
+    </field>
+    <field id="connectTimeout" label="Connect Timeout (seconds)" type="integer">
+        <helpText>
+            Longest time, in seconds, allowed to open a connection to the Couchbase cluster.
+            Default 10.
+        </helpText>
+        <defaultValue>10</defaultValue>
+    </field>
+    <field id="retryStrategy" label="Retry Strategy" type="string" displayType="list">
+        <helpText>
+            How the connector retries a key-value call that fails with a retryable error.
+            BestEffortRetryStrategy retries until the KV Timeout runs out. FailFastRetryStrategy
+            reports the error straight away.
+        </helpText>
+        <defaultValue>bestEffort</defaultValue>
+        <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+        <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+    </field>
+    <field id="bucket" label="Bucket" type="string">
+        <helpText>
+            Mandatory. The Couchbase bucket the connector works against. Scopes and
+            collections are not set here.
+        </helpText>
+    </field>
+    <field id="targetDocumentStructure" label="Target Document Structure (sample JSON)" type="string" displayType="textarea">
+        <helpText>
+            Sample of the JSON document shape to write, for example {"id": 0, "name": ""}.
+            Used as a reference for mapping and documentation; the connector does not
+            enforce it. Test Connection checks that it is valid JSON.
+        </helpText>
+    </field>
+
+    <testConnection method="CUSTOM"/>
+
+    <!-- Create: the document key is read from the input document's 'id' field (falls back to the
+         'id' dynamic operation property, then the Document ID Property). -->
+    <operation types="CREATE" supportsBrowse="true" trackedDocument="user">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>none</defaultValue>
+            <allowedValue label="NONE"><value>none</value></allowedValue>
+            <allowedValue label="MAJORITY"><value>majority</value></allowedValue>
+            <allowedValue label="MAJORITY_AND_PERSIST_TO_ACTIVE"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="PERSIST_TO_MAJORITY"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>bestEffort</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+        </field>
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the JSON document whose value becomes the Couchbase document key, for example orderId. A document without a value for this field fails.</helpText>
+        </field>
+        <field id="raiseOnKeyAlreadyExists" label="Insert operation raise exception on Key already exists" type="boolean">
+            <helpText>On: the operation throws an exception for every insert that finds the key already exists (Key_Already_Exists). Off (default): that document fails with its error and the rest of the batch continues.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="expiration" label="Expiration (seconds)" type="integer">
+            <helpText>How long the written document lives, in seconds. 0 (default) means it never expires.</helpText>
+            <defaultValue>0</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Upsert: the key is read from the input document's 'id' field. Writes whether or not the document exists. -->
+    <operation types="UPSERT" supportsBrowse="true" trackedDocument="user">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>none</defaultValue>
+            <allowedValue label="NONE"><value>none</value></allowedValue>
+            <allowedValue label="MAJORITY"><value>majority</value></allowedValue>
+            <allowedValue label="MAJORITY_AND_PERSIST_TO_ACTIVE"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="PERSIST_TO_MAJORITY"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>bestEffort</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+        </field>
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the JSON document whose value becomes the Couchbase document key, for example orderId. A document without a value for this field fails.</helpText>
+        </field>
+        <field id="expiration" label="Expiration (seconds)" type="integer">
+            <helpText>How long the written document lives, in seconds. 0 (default) means it never expires.</helpText>
+            <defaultValue>0</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Infer from Document Property: an UPSERT-typed operation with its own name in the Action list. Each
+         document's write is read from the dynamic document property named below. -->
+    <operation types="UPSERT" customTypeId="inferFromDocumentProperty" customTypeLabel="INFER_FROM_DOCUMENT_PROPERTY" supportsBrowse="true" trackedDocument="user">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>none</defaultValue>
+            <allowedValue label="NONE"><value>none</value></allowedValue>
+            <allowedValue label="MAJORITY"><value>majority</value></allowedValue>
+            <allowedValue label="MAJORITY_AND_PERSIST_TO_ACTIVE"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="PERSIST_TO_MAJORITY"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>bestEffort</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+        </field>
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the JSON document whose value becomes the Couchbase document key, for example orderId. A document without a value for this field fails.</helpText>
+        </field>
+        <field id="expiration" label="Expiration (seconds)" type="integer">
+            <helpText>How long the written document lives, in seconds. 0 (default) means it never expires.</helpText>
+            <defaultValue>0</defaultValue>
+        </field>
+        <field id="raiseOnKeyAlreadyExists" label="Insert operation raise exception on Key already exists" type="boolean">
+            <helpText>On: the operation throws an exception for every insert that finds the key already exists (Key_Already_Exists). Off (default): that document fails with its error and the rest of the batch continues.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="raiseOnKeyNotFound" label="Delete operation raise exception on Key Not Found" type="boolean">
+            <helpText>On: the operation throws an exception for every delete whose key is not found (Key_Not_Found). Off (default): a missing key is not an error.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="inferMutationFrom" label="Mutation Type Document Property Name" type="string">
+            <helpText>Mandatory. Name of the dynamic document property, set by the prior Data Process step, whose value decides the write for each document: INSERT, UPSERT, REPLACE or DELETE. A missing or unrecognized value fails that document.</helpText>
+        </field>
+    </operation>
+
+    <!-- Retrieve: the document key is the Object ID the platform passes in (the step's ObjectId parameter).
+         Document ID Field is mandatory and names the stored JSON field that holds that key. -->
+    <operation types="GET" supportsBrowse="true" trackedDocument="user">
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the stored JSON document that holds the document key, for example orderId. The value entered as the Object ID is fetched, and the document's field must equal it or the document fails with APPLICATION_ERROR.</helpText>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>importFromConnection</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+        </field>
+    </operation>
+
+    <!-- Update: the document key comes from the 'id' operation property. Adds Check CAS. -->
+    <operation types="UPDATE" supportsBrowse="true" trackedDocument="user">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>none</defaultValue>
+            <allowedValue label="NONE"><value>none</value></allowedValue>
+            <allowedValue label="MAJORITY"><value>majority</value></allowedValue>
+            <allowedValue label="MAJORITY_AND_PERSIST_TO_ACTIVE"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="PERSIST_TO_MAJORITY"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>bestEffort</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+        </field>
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the JSON document whose value becomes the Couchbase document key, for example orderId. A document without a value for this field fails.</helpText>
+        </field>
+        <field id="expiration" label="Expiration (seconds)" type="integer">
+            <helpText>How long the written document lives, in seconds. 0 (default) means it never expires.</helpText>
+            <defaultValue>0</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Delete: the document key comes from the 'id' operation property. Adds Check CAS and CAS. -->
+    <operation types="DELETE" supportsBrowse="true" trackedDocument="user">
+        <field id="durability" label="Durability Level" type="string" displayType="list">
+            <helpText>How many copies must confirm a change before it counts as saved. None is fastest, but the change can be lost if a node fails right away. Majority suits most data. The persist options also write to disk, which is safer but slower.</helpText>
+            <defaultValue>none</defaultValue>
+            <allowedValue label="NONE"><value>none</value></allowedValue>
+            <allowedValue label="MAJORITY"><value>majority</value></allowedValue>
+            <allowedValue label="MAJORITY_AND_PERSIST_TO_ACTIVE"><value>majorityAndPersist</value></allowedValue>
+            <allowedValue label="PERSIST_TO_MAJORITY"><value>persistToMajority</value></allowedValue>
+        </field>
+        <field id="scope" label="Scope" type="string">
+            <helpText>
+                Scope inside the bucket for this operation. Blank or _default uses the _default scope.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="collection" label="Collection" type="string">
+            <helpText>
+                Collection inside the scope for this operation. Blank or _default uses the _default collection.
+                Ignored when an object type is selected in the Operation.
+            </helpText>
+            <defaultValue>_default</defaultValue>
+        </field>
+        <field id="operationRetryStrategy" label="Retry Strategy" type="string" displayType="list">
+            <helpText>
+                How this operation retries a failed key-value call. Import From Connection settings
+                uses the connection's Retry Strategy.
+            </helpText>
+            <defaultValue>bestEffort</defaultValue>
+            <allowedValue label="Import From Connection settings"><value>importFromConnection</value></allowedValue>
+            <allowedValue label="BestEffortRetryStrategy"><value>bestEffort</value></allowedValue>
+            <allowedValue label="FailFastRetryStrategy"><value>failFast</value></allowedValue>
+        </field>
+        <field id="kvTimeout" label="KV Timeout (milliseconds)" type="integer">
+            <helpText>
+                How long one key-value call may run, in milliseconds. Blank uses the connection's
+                KV Timeout.
+            </helpText>
+            <defaultValue>2500</defaultValue>
+        </field>
+        <field id="documentIdField" label="Document ID Field" type="string">
+            <helpText>Mandatory. Name of the field in the stored JSON document that holds the document key, for example orderId. The Object ID entered for this step is the key that is deleted.</helpText>
+        </field>
+        <field id="expiration" label="Expiration (seconds)" type="integer">
+            <helpText>Expiration of the mutation, in seconds. 0 (default) means no expiration. Couchbase's delete does not use expiration, so this setting has no effect on a delete.</helpText>
+            <defaultValue>0</defaultValue>
+        </field>
+        <field id="raiseOnKeyNotFound" label="Delete operation raise exception on Key Not Found" type="boolean">
+            <helpText>On: the operation throws an exception for every delete whose key does not exist (Key_Not_Found). Off (default): a missing key is not an error.</helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+    </operation>
+
+    <!-- Query: runs the SQL++ statement and returns one JSON result per row.
+         Leave the query empty to build the statement from the input filter. -->
+    <operation types="QUERY" supportsBrowse="true" allowFieldSelection="true" trackedDocument="user">
+        <field id="query" label="SQL++ Query" type="string" displayType="textarea">
+            <helpText>
+                SQL++ statement to run, for example: select shipping_address from c.orders where cust_id = $custid. Each filter property supplies the $ parameter with the same name. Leave blank to build a SELECT from the filter instead.
+            </helpText>
+        </field>
+        <field id="adhoc" label="adhoc" type="boolean">
+            <helpText>
+                Off (default): the server prepares the statement once and reuses the plan. On: the statement is
+                planned each time it runs. Turn on only for statements that change every run.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="readonly" label="readonly" type="boolean">
+            <helpText>
+                On: the server rejects any statement that is not a read, such as INSERT, UPDATE, DELETE or DDL.
+                Off (default): any statement is allowed.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="queryTimeoutSeconds" label="Query Timeout (seconds)" type="integer">
+            <helpText>
+                How many seconds this query may run before it is cancelled. Blank uses the
+                connection's Query Timeout.
+            </helpText>
+        </field>
+        <!-- Required for the GUI query panel. Operators match CouchbaseQueryOperation.mapOperator();
+             no sorting, because the query does not declare a sort order. -->
+        <queryFilter sorting="none" grouping="any">
+            <operator id="EQUALS" label="Equals"/>
+            <operator id="NOT_EQUALS" label="Not Equals"/>
+            <operator id="GREATER_THAN" label="Greater Than"/>
+            <operator id="GREATER_THAN_OR_EQUALS" label="Greater Than or Equals"/>
+            <operator id="LESS_THAN" label="Less Than"/>
+            <operator id="LESS_THAN_OR_EQUALS" label="Less Than or Equals"/>
+            <operator id="LIKE" label="Like"/>
+        </queryFilter>
+    </operation>
+
+    <!-- Tracked properties set by the connector on each document result. -->
+    <trackedProperty id="documentKey" label="Document Key"/>
+    <trackedProperty id="cas" label="CAS"/>
+</GenericConnectorDescriptor>

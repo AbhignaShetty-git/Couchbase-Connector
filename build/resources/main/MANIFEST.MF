@@ -1,0 +1,4 @@
+Manifest-Version: 1.0
+Display-Name: Couchbase Connector 0.8
+Classification: dev
+Connector-Version: 0.8.0

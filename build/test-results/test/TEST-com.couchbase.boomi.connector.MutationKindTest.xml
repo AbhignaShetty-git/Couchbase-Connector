@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.couchbase.boomi.connector.MutationKindTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-12-04T11:35:45.932Z" hostname="MAC-FVFGW32QQ05P" time="0.019">
+  <properties/>
+  <testcase name="insertIsAnInsertNotAnUpsert()" classname="com.couchbase.boomi.connector.MutationKindTest" time="0.002"/>
+  <testcase name="replaceIsAReplaceNotAnUpsert()" classname="com.couchbase.boomi.connector.MutationKindTest" time="0.001"/>
+  <testcase name="upsertDeleteAndCaseAndSpacesAreHandled()" classname="com.couchbase.boomi.connector.MutationKindTest" time="0.001"/>
+  <testcase name="resultLabelsMatchTheWrite()" classname="com.couchbase.boomi.connector.MutationKindTest" time="0.001"/>
+  <testcase name="unknownChangeTypeIsRejected()" classname="com.couchbase.boomi.connector.MutationKindTest" time="0.004"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
