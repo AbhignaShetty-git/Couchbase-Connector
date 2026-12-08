@@ -1,0 +1,424 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Connection fields, plus one operation block per action type. Browse always
+  runs on the Atom against these same credentials (requireConnectionForBrowse
+  ="true"), which is why "Query System Catalog" is a mandatory RBAC role
+  below, not just "Query Select"; see README.md, "RBAC on the Couchbase
+  user".
+-->
+<GenericConnectorDescriptor requireConnectionForBrowse="true">
+    <description>
+        Couchbase connector backed by the Couchbase Java SDK: KV upsert/get/delete
+        (sink and single-document source) plus a parameterized SQL++ query
+        operation (source), instead of hand-built N1QL over the generic HTTP
+        connector.
+    </description>
+
+    <field id="connectionString" label="Connection String" type="string">
+        <helpText>
+            couchbases://host (TLS, recommended) or couchbase://host (non-TLS,
+            lab/dev only). Multiple seed nodes may be comma-separated per the
+            Couchbase Java SDK's connection string syntax.
+        </helpText>
+    </field>
+    <field id="kvPort" label="KV Port (override)" type="integer">
+        <helpText>
+            Leave EMPTY for a standard cluster or Capella (11210, or 11207 with
+            TLS). Set it only for a deployment on non-default ports -- a
+            cluster_run/dev build, or a container with remapped ports. Setting
+            this or Manager Port switches the connector from connection-string
+            bootstrap to explicit seed nodes.
+        </helpText>
+    </field>
+    <field id="managerPort" label="Cluster Manager Port (override)" type="integer">
+        <helpText>
+            Leave EMPTY for a standard cluster or Capella (8091, or 18091 with
+            TLS). This is the field a connection string CANNOT express: putting
+            a port in couchbase://host:PORT sets only the KV port, and the SDK
+            keeps identifying the node by manager port 8091 -- so on a cluster
+            whose manager is elsewhere, config load retries NODE_NOT_AVAILABLE
+            and Test Connection times out in stage WAIT_FOR_CONFIG.
+        </helpText>
+    </field>
+    <field id="username" label="Username" type="string">
+        <helpText>
+            Couchbase RBAC username. Grant Query Select on the target
+            keyspace(s) and Query System Catalog (so Browse can read
+            system:indexes); do NOT grant Query Use Sequential Scans and do
+            NOT create a primary index on production keyspaces -- see
+            README.md, "RBAC on the Couchbase user".
+        </helpText>
+    </field>
+    <field id="password" label="Password" type="password">
+        <helpText>
+            Set a placeholder here and override per environment via the
+            Platform API EnvironmentExtensions object (usesEncryption=true),
+            so no real credential lives in the shared connector template --
+            see docs/connector-deployment-research.md (repo root), section 5.
+        </helpText>
+    </field>
+
+    <testConnection method="CUSTOM"/>
+
+    <operation types="CREATE" supportsBrowse="true">
+        <!-- KV insert. An existing key fails that document with DocumentExistsException
+             rather than overwriting it. Not idempotent: a replayed batch reports
+             DocumentExistsException for everything it already wrote, so prefer
+             UPSERT for at-least-once CDC traffic. -->
+        <field id="documentIdField" label="Document ID Property" type="string">
+            <helpText>
+                Name of the Dynamic Document Property carrying each input
+                document's key (set it with a preceding Set Properties /
+                Data Process shape -- DDPs are string-typed).
+            </helpText>
+            <defaultValue>documentKey</defaultValue>
+        </field>
+        <field id="durabilityLevel" label="Durability Level" type="string">
+            <defaultValue>MAJORITY</defaultValue>
+            <allowedValue label="None"><value>NONE</value></allowedValue>
+            <allowedValue label="Majority"><value>MAJORITY</value></allowedValue>
+            <allowedValue label="Majority and persist to active"><value>MAJORITY_AND_PERSIST_TO_ACTIVE</value></allowedValue>
+            <allowedValue label="Persist to majority"><value>PERSIST_TO_MAJORITY</value></allowedValue>
+        </field>
+        <field id="kvTimeoutSeconds" label="KV Timeout (seconds)" type="integer">
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="batchConcurrency" label="Batch Concurrency" type="integer">
+            <defaultValue>32</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>
+                Run the WHOLE batch as one Couchbase distributed ACID
+                transaction: either every document in the execution is applied
+                or none is. Off by default, and the default is the right choice
+                for idempotent CDC traffic.
+
+                Turning this on changes the contract in ways that are easy to
+                miss. Partial success stops existing -- every document gets the
+                same verdict, so the per-document error detail you get by
+                default is replaced by one transaction failure repeated across
+                the batch. Writes become sequential, so Batch Concurrency is
+                ignored and large batches are slower. Durability is applied to
+                the transaction rather than to each write. And a commit that
+                times out is reported as a failure on every document even though
+                it may in fact have landed -- ambiguous is not success.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeoutSeconds" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>
+                Ceiling for one transaction including the library's own internal
+                retries -- not a per-document timeout. Ignored unless Use
+                Transaction is on.
+            </helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+        <field id="inferMutationFrom" label="Infer Mutation From Property" type="string">
+            <helpText>
+                Leave EMPTY to apply this shape's own operation to every
+                document. Set it to the name of a Dynamic Document Property
+                carrying each document's CDC change type, and the connector
+                decides per document instead: c/create and i/insert insert,
+                u/update replaces, d/delete removes, r/read (snapshot) upserts.
+
+                That lets ONE connector shape consume a mixed CDC stream
+                straight from Postgres, rather than splitting the feed into a
+                branch per mutation before it reaches Couchbase. Works with Use
+                Transaction, so a batch of mixed inserts, replaces and removes
+                commits or rolls back as a unit.
+
+                An unrecognised or missing value fails that document rather than
+                falling back to a default -- quietly turning an unknown change
+                type into an upsert would invent writes out of a malformed feed.
+            </helpText>
+        </field>
+        <field id="treatMissingAsSuccess" label="Treat Already-Deleted as Success" type="boolean">
+            <helpText>
+                Only consulted for documents that resolve to a DELETE via
+                Infer Mutation From Property. Removing a key that is already
+                gone reports SUCCESS, which keeps a replayed CDC delete
+                idempotent.
+            </helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="treatExistingAsUpsert" label="Treat Already-Existing as Upsert" type="boolean">
+            <helpText>
+                Only consulted for documents that resolve to a CREATE. An insert
+                whose key already exists becomes an upsert instead of failing
+                that document.
+
+                Off by default, because failing is the whole reason to pick
+                CREATE over UPSERT. Turn it ON for any at-least-once CDC sink.
+                There it is not a convenience: a replayed batch re-inserts keys
+                its own earlier run created, a strict insert fails, and a
+                pipeline that advances its cursor only on success will then
+                retry that same batch forever and never move again.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+    </operation>
+
+    <operation types="UPDATE" supportsBrowse="true">
+        <!-- KV replace. A missing key fails that document with DocumentNotFoundException
+             rather than creating it. Replaces the WHOLE document ; this is not a
+             sub-document/partial update, and there is no CAS field yet, so a
+             read-modify-write against concurrent writers is not safe here. -->
+        <field id="documentIdField" label="Document ID Property" type="string">
+            <helpText>
+                Name of the Dynamic Document Property carrying each input
+                document's key (set it with a preceding Set Properties /
+                Data Process shape -- DDPs are string-typed).
+            </helpText>
+            <defaultValue>documentKey</defaultValue>
+        </field>
+        <field id="durabilityLevel" label="Durability Level" type="string">
+            <defaultValue>MAJORITY</defaultValue>
+            <allowedValue label="None"><value>NONE</value></allowedValue>
+            <allowedValue label="Majority"><value>MAJORITY</value></allowedValue>
+            <allowedValue label="Majority and persist to active"><value>MAJORITY_AND_PERSIST_TO_ACTIVE</value></allowedValue>
+            <allowedValue label="Persist to majority"><value>PERSIST_TO_MAJORITY</value></allowedValue>
+        </field>
+        <field id="kvTimeoutSeconds" label="KV Timeout (seconds)" type="integer">
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="batchConcurrency" label="Batch Concurrency" type="integer">
+            <defaultValue>32</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>
+                Run the WHOLE batch as one Couchbase distributed ACID
+                transaction: either every document in the execution is applied
+                or none is. Off by default, and the default is the right choice
+                for idempotent CDC traffic.
+
+                Turning this on changes the contract in ways that are easy to
+                miss. Partial success stops existing -- every document gets the
+                same verdict, so the per-document error detail you get by
+                default is replaced by one transaction failure repeated across
+                the batch. Writes become sequential, so Batch Concurrency is
+                ignored and large batches are slower. Durability is applied to
+                the transaction rather than to each write. And a commit that
+                times out is reported as a failure on every document even though
+                it may in fact have landed -- ambiguous is not success.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeoutSeconds" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>
+                Ceiling for one transaction including the library's own internal
+                retries -- not a per-document timeout. Ignored unless Use
+                Transaction is on.
+            </helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+        <field id="inferMutationFrom" label="Infer Mutation From Property" type="string">
+            <helpText>
+                Leave EMPTY to apply this shape's own operation to every
+                document. Set it to the name of a Dynamic Document Property
+                carrying each document's CDC change type, and the connector
+                decides per document instead: c/create and i/insert insert,
+                u/update replaces, d/delete removes, r/read (snapshot) upserts.
+
+                That lets ONE connector shape consume a mixed CDC stream
+                straight from Postgres, rather than splitting the feed into a
+                branch per mutation before it reaches Couchbase. Works with Use
+                Transaction, so a batch of mixed inserts, replaces and removes
+                commits or rolls back as a unit.
+
+                An unrecognised or missing value fails that document rather than
+                falling back to a default -- quietly turning an unknown change
+                type into an upsert would invent writes out of a malformed feed.
+            </helpText>
+        </field>
+        <field id="treatMissingAsSuccess" label="Treat Already-Deleted as Success" type="boolean">
+            <helpText>
+                Only consulted for documents that resolve to a DELETE via
+                Infer Mutation From Property. Removing a key that is already
+                gone reports SUCCESS, which keeps a replayed CDC delete
+                idempotent.
+            </helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+    </operation>
+
+    <operation types="UPSERT" supportsBrowse="true">
+        <field id="documentIdField" label="Document ID Property" type="string">
+            <helpText>
+                Name of the Dynamic Document Property carrying each input
+                document's key (set it with a preceding Set Properties /
+                Data Process shape -- DDPs are string-typed).
+            </helpText>
+            <defaultValue>documentKey</defaultValue>
+        </field>
+        <field id="durabilityLevel" label="Durability Level" type="string">
+            <helpText>
+                Server-side durability required before the write acks.
+                Higher levels raise write latency -- widen the KV Timeout
+                below accordingly.
+            </helpText>
+            <defaultValue>MAJORITY</defaultValue>
+            <allowedValue label="None"><value>NONE</value></allowedValue>
+            <allowedValue label="Majority"><value>MAJORITY</value></allowedValue>
+            <allowedValue label="Majority and persist to active"><value>MAJORITY_AND_PERSIST_TO_ACTIVE</value></allowedValue>
+            <allowedValue label="Persist to majority"><value>PERSIST_TO_MAJORITY</value></allowedValue>
+        </field>
+        <field id="kvTimeoutSeconds" label="KV Timeout (seconds)" type="integer">
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="batchConcurrency" label="Batch Concurrency" type="integer">
+            <helpText>
+                Max in-flight upserts per execution (bounded concurrency
+                passed to the reactive Flux.flatMap batch -- there is no
+                synchronous bulk KV API).
+            </helpText>
+            <defaultValue>32</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>
+                Run the WHOLE batch as one Couchbase distributed ACID
+                transaction: either every document in the execution is applied
+                or none is. Off by default, and the default is the right choice
+                for idempotent CDC traffic.
+
+                Turning this on changes the contract in ways that are easy to
+                miss. Partial success stops existing -- every document gets the
+                same verdict, so the per-document error detail you get by
+                default is replaced by one transaction failure repeated across
+                the batch. Writes become sequential, so Batch Concurrency is
+                ignored and large batches are slower. Durability is applied to
+                the transaction rather than to each write. And a commit that
+                times out is reported as a failure on every document even though
+                it may in fact have landed -- ambiguous is not success.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeoutSeconds" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>
+                Ceiling for one transaction including the library's own internal
+                retries -- not a per-document timeout. Ignored unless Use
+                Transaction is on.
+            </helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+        <field id="inferMutationFrom" label="Infer Mutation From Property" type="string">
+            <helpText>
+                Leave EMPTY to apply this shape's own operation to every
+                document. Set it to the name of a Dynamic Document Property
+                carrying each document's CDC change type, and the connector
+                decides per document instead: c/create and i/insert insert,
+                u/update replaces, d/delete removes, r/read (snapshot) upserts.
+
+                That lets ONE connector shape consume a mixed CDC stream
+                straight from Postgres, rather than splitting the feed into a
+                branch per mutation before it reaches Couchbase. Works with Use
+                Transaction, so a batch of mixed inserts, replaces and removes
+                commits or rolls back as a unit.
+
+                An unrecognised or missing value fails that document rather than
+                falling back to a default -- quietly turning an unknown change
+                type into an upsert would invent writes out of a malformed feed.
+            </helpText>
+        </field>
+        <field id="treatMissingAsSuccess" label="Treat Already-Deleted as Success" type="boolean">
+            <helpText>
+                Only consulted for documents that resolve to a DELETE via
+                Infer Mutation From Property. Removing a key that is already
+                gone reports SUCCESS, which keeps a replayed CDC delete
+                idempotent.
+            </helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="treatExistingAsUpsert" label="Treat Already-Existing as Upsert" type="boolean">
+            <helpText>
+                Only consulted for documents that resolve to a CREATE. An insert
+                whose key already exists becomes an upsert instead of failing
+                that document.
+
+                Off by default, because failing is the whole reason to pick
+                CREATE over UPSERT. Turn it ON for any at-least-once CDC sink.
+                There it is not a convenience: a replayed batch re-inserts keys
+                its own earlier run created, a strict insert fails, and a
+                pipeline that advances its cursor only on success will then
+                retry that same batch forever and never move again.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+    </operation>
+
+    <operation types="DELETE" supportsBrowse="true">
+        <field id="documentIdField" label="Document ID Property" type="string">
+            <helpText>Name of the Dynamic Document Property carrying each input document's key.</helpText>
+            <defaultValue>documentKey</defaultValue>
+        </field>
+        <field id="durabilityLevel" label="Durability Level" type="string">
+            <defaultValue>MAJORITY</defaultValue>
+            <allowedValue label="None"><value>NONE</value></allowedValue>
+            <allowedValue label="Majority"><value>MAJORITY</value></allowedValue>
+            <allowedValue label="Majority and persist to active"><value>MAJORITY_AND_PERSIST_TO_ACTIVE</value></allowedValue>
+            <allowedValue label="Persist to majority"><value>PERSIST_TO_MAJORITY</value></allowedValue>
+        </field>
+        <field id="kvTimeoutSeconds" label="KV Timeout (seconds)" type="integer">
+            <defaultValue>10</defaultValue>
+        </field>
+        <field id="batchConcurrency" label="Batch Concurrency" type="integer">
+            <defaultValue>32</defaultValue>
+        </field>
+        <field id="treatMissingAsSuccess" label="Treat Already-Deleted as Success" type="boolean">
+            <helpText>
+                A delete for a key that no longer exists reports SUCCESS
+                instead of APPLICATION_ERROR -- makes a retried CDC delete
+                idempotent instead of failing the batch.
+            </helpText>
+            <defaultValue>true</defaultValue>
+        </field>
+        <field id="useTransaction" label="Use Transaction" type="boolean">
+            <helpText>
+                Run the WHOLE batch as one Couchbase distributed ACID
+                transaction: either every document in the execution is applied
+                or none is. Off by default, and the default is the right choice
+                for idempotent CDC traffic.
+
+                Turning this on changes the contract in ways that are easy to
+                miss. Partial success stops existing -- every document gets the
+                same verdict, so the per-document error detail you get by
+                default is replaced by one transaction failure repeated across
+                the batch. Writes become sequential, so Batch Concurrency is
+                ignored and large batches are slower. Durability is applied to
+                the transaction rather than to each write. And a commit that
+                times out is reported as a failure on every document even though
+                it may in fact have landed -- ambiguous is not success.
+            </helpText>
+            <defaultValue>false</defaultValue>
+        </field>
+        <field id="transactionTimeoutSeconds" label="Transaction Timeout (seconds)" type="integer">
+            <helpText>
+                Ceiling for one transaction including the library's own internal
+                retries -- not a per-document timeout. Ignored unless Use
+                Transaction is on.
+            </helpText>
+            <defaultValue>120</defaultValue>
+        </field>
+    </operation>
+
+    <operation types="GET" supportsBrowse="true">
+        <field id="kvTimeoutSeconds" label="KV Timeout (seconds)" type="integer">
+            <defaultValue>10</defaultValue>
+        </field>
+    </operation>
+
+    <operation types="QUERY" supportsBrowse="true">
+        <field id="scanConsistency" label="Scan Consistency" type="string">
+            <helpText>
+                NOT_BOUNDED is fastest but may read stale data just after a
+                write; REQUEST_PLUS waits for indexing to catch up
+                (read-your-writes) at the cost of latency.
+            </helpText>
+            <defaultValue>NOT_BOUNDED</defaultValue>
+            <allowedValue label="Not Bounded"><value>NOT_BOUNDED</value></allowedValue>
+            <allowedValue label="Request Plus"><value>REQUEST_PLUS</value></allowedValue>
+        </field>
+        <field id="queryTimeoutSeconds" label="Query Timeout (seconds)" type="integer">
+            <defaultValue>75</defaultValue>
+        </field>
+    </operation>
+</GenericConnectorDescriptor>
