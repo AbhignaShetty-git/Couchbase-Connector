@@ -46,7 +46,7 @@ final class Constants {
     static final String RETRY_BEST_EFFORT = "bestEffort";
     static final String RETRY_FAIL_FAST = "failFast";
     static final String USE_SSL = "useSsl";
-    static final String TRUSTED_CERTIFICATES_PATH = "trustedCertificatesPath";
+    static final String TRUSTED_CERTIFICATE = "trustedCertificate";
     static final String MANAGER_PORT = "managerPort";
 
     // Operation fields shared by UPSERT / DELETE

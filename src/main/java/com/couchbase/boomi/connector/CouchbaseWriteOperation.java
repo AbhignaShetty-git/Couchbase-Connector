@@ -2,6 +2,7 @@ package com.couchbase.boomi.connector;
 
 import com.boomi.connector.api.ConnectorException;
 import com.boomi.connector.api.ObjectData;
+import com.boomi.connector.api.TrackedData;
 import com.boomi.connector.api.OperationContext;
 import com.boomi.connector.api.OperationResponse;
 import com.boomi.connector.api.OperationStatus;
@@ -98,12 +99,9 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
         boolean raiseOnNotFound = CouchbaseConnectorConfig.flag(props, Constants.RAISE_ON_KEY_NOT_FOUND, false);
 
         RetryStrategy retry = CouchbaseConnectorConfig.operationRetryStrategy(props, config);
-        Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), config,
-                CouchbaseConnectorConfig.operationScope(props), CouchbaseConnectorConfig.operationCollection(props));
         Cluster cluster = CouchbaseClusterCache.getOrCreate(getContext(), config).cluster();
-        Collection collection = cluster.bucket(keyspace.bucket())
-                .scope(keyspace.scope())
-                .collection(keyspace.collection());
+        String operationScope = CouchbaseConnectorConfig.operationScope(props);
+        String operationCollection = CouchbaseConnectorConfig.operationCollection(props);
 
         List<ObjectData> inputs = new ArrayList<ObjectData>();
         for (ObjectData input : request) {
@@ -138,13 +136,14 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
                     body.removeKey(CAS_FIELD);
                     hasCas = true;
                 }
-                docs.add(new Resolved(input, key, applied, body, hasCas, cas));
+                ReactiveCollection docCollection = collectionFor(cluster, input, config, operationScope, operationCollection);
+                docs.add(new Resolved(input, key, applied, body, hasCas, cas, docCollection));
             } catch (RuntimeException | IOException e) {
                 rejected.add(new Outcome(input, "(unknown)", kind, null, e));
             }
         }
 
-        List<Outcome> outcomes = runConcurrent(collection.reactive(), docs, durability, timeout, concurrency,
+        List<Outcome> outcomes = runConcurrent(docs, durability, timeout, concurrency,
                 missingDeleteIsSuccess, existingCreateIsUpsert, returnErrors, retry, expiry);
         List<Outcome> all = new ArrayList<Outcome>(outcomes);
         all.addAll(rejected);
@@ -184,9 +183,19 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
         }
     }
 
+    /** The collection one document is written to: its own dynamic override, else the operation's settings. */
+    private ReactiveCollection collectionFor(Cluster cluster, TrackedData input, CouchbaseConnectorConfig config,
+            String scope, String collection) {
+        Keyspace keyspace = Keyspace.forDocument(getContext().getObjectTypeId(), config, scope, collection, input);
+        return cluster.bucket(keyspace.bucket())
+                .scope(keyspace.scope())
+                .collection(keyspace.collection())
+                .reactive();
+    }
+
     // ---- independent writes, per-document outcome ---------------------------
 
-    private List<Outcome> runConcurrent(ReactiveCollection collection, List<Resolved> docs,
+    private List<Outcome> runConcurrent(List<Resolved> docs,
             DurabilityLevel durability, Duration timeout, int concurrency, boolean missingDeleteIsSuccess,
             boolean existingCreateIsUpsert, boolean returnErrors, RetryStrategy retry, Duration expiry) {
 
@@ -200,7 +209,7 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
         // No ordering between documents is required, so every document is a separate task, with
         // at most `concurrency` in flight at once.
         List<Outcome> outcomes = Flux.fromIterable(docs)
-                .flatMap(r -> writeOne(collection, r, durability, timeout, missingDeleteIsSuccess,
+                .flatMap(r -> writeOne(r.collection, r, durability, timeout, missingDeleteIsSuccess,
                         existingCreateIsUpsert, returnErrors, failed, insertOptions, upsertOptions, removeOptions, retry,
                         expiry),
                         concurrency)
@@ -335,8 +344,12 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
         final JsonObject body;
         final boolean hasCas;
         final long cas;
+        /** The collection this document is written to (its own keyspace, possibly overridden per document). */
+        final ReactiveCollection collection;
 
-        Resolved(ObjectData input, String key, MutationKind kind, JsonObject body, boolean hasCas, long cas) {
+        Resolved(ObjectData input, String key, MutationKind kind, JsonObject body, boolean hasCas, long cas,
+                ReactiveCollection collection) {
+            this.collection = collection;
             this.input = input;
             this.key = key;
             this.kind = kind;

@@ -7,6 +7,7 @@ import com.boomi.connector.api.OperationResponse;
 import com.boomi.connector.api.OperationStatus;
 import com.boomi.connector.api.Payload;
 import com.boomi.connector.api.PayloadMetadata;
+import com.boomi.connector.api.TrackedData;
 import com.boomi.connector.util.BaseDeleteOperation;
 import com.boomi.connector.util.PayloadUtil;
 import com.couchbase.client.core.error.DocumentNotFoundException;
@@ -56,14 +57,9 @@ public class CouchbaseDeleteOperation extends BaseDeleteOperation {
         boolean treatMissingAsSuccess = CouchbaseConnectorConfig.treatMissingAsSuccess(operationProps);
         RetryStrategy retry = CouchbaseConnectorConfig.operationRetryStrategy(operationProps, config);
 
-        Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), config,
-                CouchbaseConnectorConfig.operationScope(operationProps),
-                CouchbaseConnectorConfig.operationCollection(operationProps));
         Cluster cluster = CouchbaseClusterCache.getOrCreate(getContext(), config).cluster();
-        ReactiveCollection collection = cluster.bucket(keyspace.bucket())
-                .scope(keyspace.scope())
-                .collection(keyspace.collection())
-                .reactive();
+        String operationScope = CouchbaseConnectorConfig.operationScope(operationProps);
+        String operationCollection = CouchbaseConnectorConfig.operationCollection(operationProps);
 
         RemoveOptions options = RemoveOptions.removeOptions()
                 .durability(durability)
@@ -76,7 +72,9 @@ public class CouchbaseDeleteOperation extends BaseDeleteOperation {
         }
 
         List<Outcome> outcomes = Flux.fromIterable(inputs)
-                .flatMap(input -> removeOne(collection, input, options, treatMissingAsSuccess), concurrency)
+                .flatMap(input -> removeOne(
+                        collectionFor(cluster, input, config, operationScope, operationCollection),
+                        input, options, treatMissingAsSuccess), concurrency)
                 .collectList()
                 .block(timeout.plus(timeout).plusSeconds(5));
         if (outcomes == null) {
@@ -111,6 +109,16 @@ public class CouchbaseDeleteOperation extends BaseDeleteOperation {
                         resultPayload(response, outcome.documentKey, outcome.cas));
             }
         }
+    }
+
+    /** The collection one document is removed from: its own dynamic override, else the operation's settings. */
+    private ReactiveCollection collectionFor(Cluster cluster, TrackedData input, CouchbaseConnectorConfig config,
+            String scope, String collection) {
+        Keyspace keyspace = Keyspace.forDocument(getContext().getObjectTypeId(), config, scope, collection, input);
+        return cluster.bucket(keyspace.bucket())
+                .scope(keyspace.scope())
+                .collection(keyspace.collection())
+                .reactive();
     }
 
     private Mono<Outcome> removeOne(ReactiveCollection collection, ObjectIdData input, RemoveOptions options,

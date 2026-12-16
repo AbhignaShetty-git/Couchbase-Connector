@@ -4,6 +4,7 @@ import com.boomi.connector.api.ConnectorContext;
 import com.boomi.connector.util.ConnectorCache;
 import com.boomi.connector.api.ConnectorException;
 import com.boomi.connector.api.PrivateKeyStore;
+import com.boomi.connector.api.PublicKeyStore;
 import com.boomi.connector.util.ConnectorCacheFactory;
 import com.couchbase.client.core.env.Authenticator;
 import com.couchbase.client.core.env.CertificateAuthenticator;
@@ -16,6 +17,7 @@ import com.couchbase.client.core.env.TimeoutConfig;
 import com.couchbase.client.java.env.ClusterEnvironment;
 
 import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.TrustManagerFactory;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.util.Set;
@@ -63,8 +65,8 @@ final class CouchbaseClusterCache extends ConnectorCache<String> {
                             .timeoutConfig(TimeoutConfig.connectTimeout(config.connectTimeout()));
                     if (config.isTls()) {
                         SecurityConfig.Builder security = SecurityConfig.enableTls(true);
-                        if (config.trustedCertificatesPath() != null) {
-                            security.trustCertificate(java.nio.file.Paths.get(config.trustedCertificatesPath()));
+                        if (config.trustedCertificate() != null) {
+                            security.trustManagerFactory(trustManagerFactory(config.trustedCertificate()));
                         }
                         environmentBuilder.securityConfig(security);
                     }
@@ -96,6 +98,18 @@ final class CouchbaseClusterCache extends ConnectorCache<String> {
             };
 
     private final Cluster cluster;
+    /** Builds the trust manager the SDK uses to check the server's certificate against the chosen CA. */
+    private static TrustManagerFactory trustManagerFactory(PublicKeyStore store) {
+        try {
+            TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            factory.init(store.getKeyStore());
+            return factory;
+        } catch (GeneralSecurityException e) {
+            throw ConnectorError.step("INVALID_TRUSTED_CERTIFICATE",
+                    "Could not read the Certificate: " + e.getMessage(), "trustedCertificate");
+        }
+    }
+
     /** Builds the key manager the SDK uses to present the client certificate during the TLS handshake. */
     private static KeyManagerFactory keyManagerFactory(PrivateKeyStore keyStore) {
         try {

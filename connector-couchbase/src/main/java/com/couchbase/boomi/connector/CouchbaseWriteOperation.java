@@ -94,26 +94,38 @@ abstract class CouchbaseWriteOperation extends SizeLimitedUpdateOperation {
         boolean missingDeleteIsSuccess = CouchbaseConnectorConfig.treatMissingAsSuccess(props);
         boolean existingCreateIsUpsert = CouchbaseConnectorConfig.treatExistingAsUpsert(props);
 
-        Keyspace keyspace = Keyspace.parse(getContext().getObjectTypeId());
         CouchbaseConnectorConfig config = CouchbaseConnectorConfig.from(getContext());
         Cluster cluster = CouchbaseClusterCache.getOrCreate(getContext(), config).cluster();
-        Collection collection = cluster.bucket(keyspace.bucket())
-                .scope(keyspace.scope())
-                .collection(keyspace.collection());
 
-        List<ObjectData> inputs = new ArrayList<ObjectData>();
+        // Group the batch by target keyspace. Arrival order is kept inside each
+        // group, so writes to the same key still run in order; a key only exists
+        // inside its own collection, so groups never need to be ordered together.
+        Map<String, Keyspace> keyspaces = new LinkedHashMap<String, Keyspace>();
+        Map<String, List<ObjectData>> groups = new LinkedHashMap<String, List<ObjectData>>();
         for (ObjectData input : request) {
-            inputs.add(input);
+            Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), input);
+            keyspaces.putIfAbsent(keyspace.id(), keyspace);
+            groups.computeIfAbsent(keyspace.id(), id -> new ArrayList<ObjectData>()).add(input);
         }
 
-        if (transactional) {
-            runTransactional(cluster, collection, inputs, documentIdField, inferFrom,
-                    missingDeleteIsSuccess, existingCreateIsUpsert, durability,
-                    CouchbaseConnectorConfig.transactionTimeout(props), response, logger);
-        } else {
-            runConcurrent(collection.reactive(), inputs, documentIdField, inferFrom,
-                    missingDeleteIsSuccess, existingCreateIsUpsert, durability, timeout,
-                    concurrency, response, logger);
+        for (Map.Entry<String, List<ObjectData>> group : groups.entrySet()) {
+            Keyspace keyspace = keyspaces.get(group.getKey());
+            Collection collection = cluster.bucket(keyspace.bucket())
+                    .scope(keyspace.scope())
+                    .collection(keyspace.collection());
+            List<ObjectData> inputs = group.getValue();
+
+            if (transactional) {
+                // One transaction per keyspace: a batch that spans keyspaces commits
+                // once for each of them, not as a single all-or-nothing unit.
+                runTransactional(cluster, collection, inputs, documentIdField, inferFrom,
+                        missingDeleteIsSuccess, existingCreateIsUpsert, durability,
+                        CouchbaseConnectorConfig.transactionTimeout(props), response, logger);
+            } else {
+                runConcurrent(collection.reactive(), inputs, documentIdField, inferFrom,
+                        missingDeleteIsSuccess, existingCreateIsUpsert, durability, timeout,
+                        concurrency, response, logger);
+            }
         }
     }
 

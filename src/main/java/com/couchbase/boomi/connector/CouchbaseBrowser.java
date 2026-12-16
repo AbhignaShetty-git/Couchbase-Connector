@@ -9,6 +9,8 @@ import com.boomi.connector.api.ObjectDefinitionRole;
 import com.boomi.connector.api.ObjectDefinitions;
 import com.boomi.connector.api.ObjectType;
 import com.boomi.connector.api.ObjectTypes;
+import com.boomi.connector.api.ui.BrowseField;
+import com.boomi.connector.api.ui.DataType;
 import com.boomi.connector.util.BaseBrowser;
 import com.couchbase.client.java.Cluster;
 import com.couchbase.client.java.json.JsonArray;
@@ -34,7 +36,7 @@ import java.util.logging.Logger;
  * connector-descriptor.xml: without a reachable Atom + Couchbase cluster at
  * design time, Browse simply fails and the user cannot pick an object type.
  */
-public class CouchbaseBrowser dextens BaseBrowser implements ConnectionTester {
+public class CouchbaseBrowser extends BaseBrowser implements ConnectionTester {
 
     private static final Logger LOG = Logger.getLogger(CouchbaseBrowser.class.getName());
 
@@ -99,7 +101,20 @@ public class CouchbaseBrowser dextens BaseBrowser implements ConnectionTester {
                     .withJsonSchema(role == ObjectDefinitionRole.OUTPUT ? sampleSchema : PASSTHROUGH_JSON_SCHEMA);
             definitions.getDefinitions().add(definition);
         }
+
+        // Per-document overrides: scope and collection can be set as dynamic operation properties on a document
+        // (see Keyspace.forDocument). Unset values use the object type, else the connection and operation settings.
+        // Bucket is not declared here: it stays on the connection.
+        addOverrideableKeyspaceField(definitions, "scope", "Scope");
+        addOverrideableKeyspaceField(definitions, "collection", "Collection");
         return definitions;
+    }
+
+    private static void addOverrideableKeyspaceField(ObjectDefinitions definitions, String id, String label) {
+        BrowseField field = new BrowseField().withId(id).withLabel(label);
+        field.setType(DataType.STRING);
+        field.setOverrideable(true);
+        definitions.getOperationFields().add(field);
     }
 
     /** A JSON schema whose properties are the top-level fields of one sample document in the keyspace. */
