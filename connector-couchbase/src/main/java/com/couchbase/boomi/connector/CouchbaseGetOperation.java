@@ -38,7 +38,8 @@ public class CouchbaseGetOperation extends BaseGetOperation {
         Map<String, Object> operationProps = getContext().getOperationProperties();
         Duration timeout = CouchbaseConnectorConfig.kvTimeout(operationProps);
 
-        Keyspace keyspace = Keyspace.parse(getContext().getObjectTypeId());
+        ObjectIdData idData = request.getObjectId();
+        Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), idData);
         CouchbaseConnectorConfig config = CouchbaseConnectorConfig.from(getContext());
         Collection collection = CouchbaseClusterCache.getOrCreate(getContext(), config)
                 .cluster()
@@ -46,7 +47,7 @@ public class CouchbaseGetOperation extends BaseGetOperation {
                 .scope(keyspace.scope())
                 .collection(keyspace.collection());
 
-        ObjectIdData idData = request.getObjectId();
+
         String documentKey = idData.getObjectId();
         try {
             GetResult result = collection.get(documentKey, GetOptions.getOptions().timeout(timeout));

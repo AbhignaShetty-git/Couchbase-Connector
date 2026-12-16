@@ -9,6 +9,8 @@ import com.boomi.connector.api.ObjectDefinitionRole;
 import com.boomi.connector.api.ObjectDefinitions;
 import com.boomi.connector.api.ObjectType;
 import com.boomi.connector.api.ObjectTypes;
+import com.boomi.connector.api.ui.BrowseField;
+import com.boomi.connector.api.ui.DataType;
 import com.boomi.connector.util.BaseBrowser;
 import com.couchbase.client.java.Cluster;
 import com.couchbase.client.java.json.JsonObject;
@@ -94,7 +96,21 @@ public class CouchbaseBrowser extends BaseBrowser implements ConnectionTester {
                     .withJsonSchema(PASSTHROUGH_JSON_SCHEMA);
             definitions.getDefinitions().add(definition);
         }
+
+        // Per-document overrides: each of these can be set as a dynamic operation
+        // property on a document (see Keyspace.resolve). Unset values fall back to
+        // the object type picked at design time.
+        addOverrideableKeyspaceField(definitions, "bucket", "Bucket");
+        addOverrideableKeyspaceField(definitions, "scope", "Scope");
+        addOverrideableKeyspaceField(definitions, "collection", "Collection");
         return definitions;
+    }
+
+    private static void addOverrideableKeyspaceField(ObjectDefinitions definitions, String id, String label) {
+        BrowseField field = new BrowseField().withId(id).withLabel(label);
+        field.setType(DataType.STRING);
+        field.setOverrideable(true);
+        definitions.getOperationFields().add(field);
     }
 
     @Override

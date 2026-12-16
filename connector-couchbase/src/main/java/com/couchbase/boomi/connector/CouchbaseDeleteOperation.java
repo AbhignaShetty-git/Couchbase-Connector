@@ -19,6 +19,7 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Level;
@@ -55,48 +56,58 @@ public class CouchbaseDeleteOperation extends BaseDeleteOperation {
         boolean transactional = CouchbaseConnectorConfig.useTransaction(operationProps);
         String documentIdField = CouchbaseConnectorConfig.documentIdField(operationProps);
 
-        Keyspace keyspace = Keyspace.parse(getContext().getObjectTypeId());
         CouchbaseConnectorConfig config = CouchbaseConnectorConfig.from(getContext());
         Cluster cluster = CouchbaseClusterCache.getOrCreate(getContext(), config).cluster();
-        Collection blocking = cluster.bucket(keyspace.bucket())
-                .scope(keyspace.scope())
-                .collection(keyspace.collection());
-        ReactiveCollection collection = blocking.reactive();
 
-        List<ObjectIdData> inputs = new ArrayList<>();
+        // Group the batch by target keyspace, keeping arrival order inside each group
+        // (see CouchbaseWriteOperation for why that is enough).
+        Map<String, Keyspace> keyspaces = new LinkedHashMap<>();
+        Map<String, List<ObjectIdData>> groups = new LinkedHashMap<>();
         for (ObjectIdData input : request) {
-            inputs.add(input);
+            Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), input);
+            keyspaces.putIfAbsent(keyspace.id(), keyspace);
+            groups.computeIfAbsent(keyspace.id(), id -> new ArrayList<>()).add(input);
         }
 
-        if (transactional) {
-            runTransactional(cluster, blocking, inputs, documentIdField, durability,
-                    CouchbaseConnectorConfig.transactionTimeout(operationProps),
-                    treatMissingAsSuccess, response, logger);
-            return;
-        }
+        for (Map.Entry<String, List<ObjectIdData>> group : groups.entrySet()) {
+            Keyspace keyspace = keyspaces.get(group.getKey());
+            Collection blocking = cluster.bucket(keyspace.bucket())
+                    .scope(keyspace.scope())
+                    .collection(keyspace.collection());
+            ReactiveCollection collection = blocking.reactive();
+            List<ObjectIdData> inputs = group.getValue();
 
-        RemoveOptions options = RemoveOptions.removeOptions()
-                .durability(durability)
-                .timeout(timeout);
+            if (transactional) {
+                // One transaction per keyspace, not one for the whole batch.
+                runTransactional(cluster, blocking, inputs, documentIdField, durability,
+                        CouchbaseConnectorConfig.transactionTimeout(operationProps),
+                        treatMissingAsSuccess, response, logger);
+                continue;
+            }
 
-        List<Outcome> outcomes = Flux.fromIterable(inputs)
-                .flatMap(input -> removeOne(collection, input, documentIdField, options), concurrency)
-                .collectList()
-                .block(timeout.plus(timeout).plusSeconds(5));
+            RemoveOptions options = RemoveOptions.removeOptions()
+                    .durability(durability)
+                    .timeout(timeout);
 
-        if (outcomes == null) {
-            throw new IllegalStateException("Delete batch produced no result (unexpected)");
-        }
-        for (Outcome outcome : outcomes) {
-            if (outcome.error == null) {
-                response.addEmptyResult(outcome.input, OperationStatus.SUCCESS, "OK", "Deleted " + documentKey(outcome.input, documentIdField));
-            } else if (treatMissingAsSuccess && outcome.error instanceof DocumentNotFoundException) {
-                response.addEmptyResult(outcome.input, OperationStatus.SUCCESS, "OK",
-                        "Already absent: " + documentKey(outcome.input, documentIdField));
-            } else {
-                logger.log(Level.WARNING, "Delete failed for document " + outcome.input.getObjectId(), outcome.error);
-                response.addEmptyResult(outcome.input, OperationStatus.APPLICATION_ERROR,
-                        outcome.error.getClass().getSimpleName(), String.valueOf(outcome.error.getMessage()));
+            List<Outcome> outcomes = Flux.fromIterable(inputs)
+                    .flatMap(input -> removeOne(collection, input, documentIdField, options), concurrency)
+                    .collectList()
+                    .block(timeout.plus(timeout).plusSeconds(5));
+
+            if (outcomes == null) {
+                throw new IllegalStateException("Delete batch produced no result (unexpected)");
+            }
+            for (Outcome outcome : outcomes) {
+                if (outcome.error == null) {
+                    response.addEmptyResult(outcome.input, OperationStatus.SUCCESS, "OK", "Deleted " + documentKey(outcome.input, documentIdField));
+                } else if (treatMissingAsSuccess && outcome.error instanceof DocumentNotFoundException) {
+                    response.addEmptyResult(outcome.input, OperationStatus.SUCCESS, "OK",
+                            "Already absent: " + documentKey(outcome.input, documentIdField));
+                } else {
+                    logger.log(Level.WARNING, "Delete failed for document " + outcome.input.getObjectId(), outcome.error);
+                    response.addEmptyResult(outcome.input, OperationStatus.APPLICATION_ERROR,
+                            outcome.error.getClass().getSimpleName(), String.valueOf(outcome.error.getMessage()));
+                }
             }
         }
     }

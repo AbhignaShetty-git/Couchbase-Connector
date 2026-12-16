@@ -74,10 +74,10 @@
         </helpText>
         <defaultValue>false</defaultValue>
     </field>
-    <field id="trustedCertificatesPath" label="Trusted Certificates Path" type="string">
+    <field id="trustedCertificate" label="Certificate" type="publiccertificate">
         <helpText>
-            Optional. Path on the Atom to a file with the CA certificate that signed the Couchbase
-            server certificate. Needs Use SSL on. Leave empty to use the default trust.
+            Optional. The CA certificate that signed the Couchbase server certificate. Needs Use SSL on.
+            Leave empty to use the default trust.
         </helpText>
     </field>
     <field id="defaultKvTimeout" label="KV Timeout (milliseconds)" type="integer">

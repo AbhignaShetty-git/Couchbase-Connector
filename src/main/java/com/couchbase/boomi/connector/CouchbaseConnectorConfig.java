@@ -6,6 +6,7 @@ import com.couchbase.client.core.retry.BestEffortRetryStrategy;
 import com.couchbase.client.core.retry.FailFastRetryStrategy;
 import com.couchbase.client.core.retry.RetryStrategy;
 import com.boomi.connector.api.PrivateKeyStore;
+import com.boomi.connector.api.PublicKeyStore;
 import com.couchbase.client.core.env.SeedNode;
 import com.couchbase.client.core.msg.kv.DurabilityLevel;
 
@@ -42,7 +43,7 @@ final class CouchbaseConnectorConfig {
     private final Integer managerPort;
     private final String bucket;
     private final boolean useSsl;
-    private final String trustedCertificatesPath;
+    private final PublicKeyStore trustedCertificate;
     private final Integer connectTimeout;
     private final RetryStrategy retry;
     private final Integer defaultKvTimeoutMs;
@@ -50,7 +51,7 @@ final class CouchbaseConnectorConfig {
 
     private CouchbaseConnectorConfig(String connectionString, String authType, String username, String password,
                                      PrivateKeyStore clientCertificate, Integer kvPort, Integer managerPort,
-                                     String bucket, boolean useSsl, String trustedCertificatesPath,
+                                     String bucket, boolean useSsl, PublicKeyStore trustedCertificate,
                                      Integer connectTimeout, RetryStrategy retry, Integer defaultKvTimeoutMs,
                                      Integer defaultQueryTimeoutSeconds) {
         this.connectionString = connectionString;
@@ -62,7 +63,7 @@ final class CouchbaseConnectorConfig {
         this.managerPort = managerPort;
         this.bucket = bucket;
         this.useSsl = useSsl;
-        this.trustedCertificatesPath = trustedCertificatesPath;
+        this.trustedCertificate = trustedCertificate;
         this.connectTimeout = connectTimeout;
         this.retry = retry;
         this.defaultKvTimeoutMs = defaultKvTimeoutMs;
@@ -126,9 +127,10 @@ final class CouchbaseConnectorConfig {
             throw ConnectorError.configuration("Unknown Authentication Type '" + authType + "'");
         }
 
-        String trustedPath = stringOf(props, Constants.TRUSTED_CERTIFICATES_PATH);
-        if (!isBlank(trustedPath) && !useSsl) {
-            throw ConnectorError.configuration("Trusted Certificates Path needs Use SSL turned on.");
+        PublicKeyStore trustedCertificate = context.getConnectionProperties()
+                .getPublicKeyStoreProperty(Constants.TRUSTED_CERTIFICATE);
+        if (trustedCertificate != null && !useSsl) {
+            throw ConnectorError.configuration("A Certificate for the server needs Use SSL turned on.");
         }
 
         String bucket = stringOf(props, Constants.BUCKET);
@@ -138,7 +140,7 @@ final class CouchbaseConnectorConfig {
 
         return new CouchbaseConnectorConfig(connectionString, authType, username, password, clientCertificate,
                 intOrNull(props, Constants.KV_PORT), intOrNull(props, Constants.MANAGER_PORT),
-                bucket.trim(), useSsl, isBlank(trustedPath) ? null : trustedPath.trim(),
+                bucket.trim(), useSsl, trustedCertificate,
                 intOrNull(props, Constants.CONNECT_TIMEOUT_SECONDS), retryStrategy(stringOf(props, Constants.RETRY_STRATEGY)),
                 intOrNull(props, Constants.DEFAULT_KV_TIMEOUT_MS),
                 intOrNull(props, Constants.DEFAULT_QUERY_TIMEOUT_SECONDS));
@@ -208,9 +210,9 @@ final class CouchbaseConnectorConfig {
         return useSsl;
     }
 
-    /** Path to a CA certificate file to trust, or {@code null} to use the default trust. */
-    String trustedCertificatesPath() {
-        return trustedCertificatesPath;
+    /** The CA certificate that signed the server's certificate, or {@code null} to use the default trust. */
+    PublicKeyStore trustedCertificate() {
+        return trustedCertificate;
     }
 
     private static boolean isTlsConnectionString(String connectionString) {
@@ -252,7 +254,8 @@ final class CouchbaseConnectorConfig {
                 ? "certificate:" + clientCertificate.getUniqueId()
                 : "usernamePassword:" + username;
         return connectionString + "|" + identity + "|" + kvPort + "|" + managerPort + "|" + connectTimeout()
-                + "|ssl=" + useSsl + "|trust=" + trustedCertificatesPath;
+                + "|ssl=" + useSsl + "|trust="
+                + (trustedCertificate == null ? "default" : trustedCertificate.getUniqueId());
     }
 
     /** Retry Strategy for the key-value calls. Default BestEffortRetryStrategy, as in the connection spec. */

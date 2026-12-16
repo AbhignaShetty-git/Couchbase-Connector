@@ -130,7 +130,7 @@ public class CouchbaseQueryOperation extends BaseQueryOperation {
         }
         if (expression instanceof SimpleExpression) {
             SimpleExpression simple = (SimpleExpression) expression;
-            String field = simple.getProperty();
+            String field = validatedFieldPath(simple.getProperty());
             String operator = mapOperator(String.valueOf(simple.getOperator()));
             List<String> arguments = simple.getArguments();
             if (arguments == null || arguments.isEmpty()) {
@@ -141,6 +141,19 @@ public class CouchbaseQueryOperation extends BaseQueryOperation {
             return "`" + field + "` " + operator + " $" + paramName;
         }
         throw new IllegalArgumentException("Unsupported filter expression type: " + expression.getClass());
+    }
+
+    /**
+     * Only plain identifiers (optionally dot-separated for nested paths) may reach the SQL++ text.
+     * The value is bound as a parameter, but the field name is spliced into the statement, so a
+     * backtick or any other character in it would let the filter change the query.
+     */
+    private static String validatedFieldPath(String field) {
+        if (field == null || !field.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*")) {
+            throw new IllegalArgumentException("Filter property '" + field
+                    + "' is not a valid field name -- use letters, digits and underscores, dot-separated for nested paths");
+        }
+        return field;
     }
 
     private String mapOperator(String operator) {

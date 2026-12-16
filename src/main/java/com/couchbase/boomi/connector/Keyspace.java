@@ -1,6 +1,8 @@
 package com.couchbase.boomi.connector;
 
 import com.boomi.connector.api.ConnectorException;
+import com.boomi.connector.api.DynamicPropertyMap;
+import com.boomi.connector.api.TrackedData;
 
 /**
  * A bucket.scope.collection triple. This is the shape of the object type id
@@ -40,6 +42,43 @@ final class Keyspace {
             throw ConnectorError.configuration("No object type selected in the Operation and no Bucket set on the connection");
         }
         return new Keyspace(config.bucket().trim(), scope, collection);
+    }
+
+    /**
+     * The keyspace for one document. A bucket, scope or collection set as a dynamic operation property on
+     * that document wins. Any part it leaves unset comes from {@link #resolve} (the object type, else the
+     * connection's bucket and the operation's scope and collection).
+     */
+    static Keyspace forDocument(String objectTypeId, CouchbaseConnectorConfig config, String scope,
+            String collection, TrackedData input) {
+        DynamicPropertyMap overrides = input == null ? null : input.getDynamicOperationProperties();
+        String bucketOverride = override(overrides, "bucket");
+        String scopeOverride = override(overrides, "scope");
+        String collectionOverride = override(overrides, "collection");
+        if (bucketOverride != null && scopeOverride != null && collectionOverride != null) {
+            return new Keyspace(bucketOverride, scopeOverride, collectionOverride);
+        }
+        Keyspace base = resolve(objectTypeId, config, scope, collection);
+        return new Keyspace(
+                bucketOverride != null ? bucketOverride : base.bucket,
+                scopeOverride != null ? scopeOverride : base.scope,
+                collectionOverride != null ? collectionOverride : base.collection);
+    }
+
+    private static String override(DynamicPropertyMap overrides, String name) {
+        if (overrides == null) {
+            return null;
+        }
+        String value = overrides.getProperty(name);
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        value = value.trim();
+        if (value.contains(".") || value.contains("`")) {
+            throw ConnectorError.configuration("Dynamic operation property '" + name + "' value '" + value
+                    + "' must be a single name without dots or backticks");
+        }
+        return value;
     }
 
     static Keyspace parse(String objectTypeId) {

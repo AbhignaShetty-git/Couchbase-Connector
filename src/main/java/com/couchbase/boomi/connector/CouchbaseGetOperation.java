@@ -42,9 +42,9 @@ public class CouchbaseGetOperation extends BaseGetOperation {
                     "documentIdField");
         }
 
-        Keyspace keyspace = Keyspace.resolve(getContext().getObjectTypeId(), config,
+        Keyspace keyspace = Keyspace.forDocument(getContext().getObjectTypeId(), config,
                 CouchbaseConnectorConfig.operationScope(operationProps),
-                CouchbaseConnectorConfig.operationCollection(operationProps));
+                CouchbaseConnectorConfig.operationCollection(operationProps), request.getObjectId());
         Collection collection = CouchbaseClusterCache.getOrCreate(getContext(), config)
                 .cluster()
                 .bucket(keyspace.bucket())
