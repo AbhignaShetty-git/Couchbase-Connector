@@ -1,241 +1,136 @@
-# boomi-couchbase-connector
+# Couchbase Connector for Boomi
 
-A custom Boomi **Connector SDK** connector for Couchbase, built on the
-Couchbase Java SDK instead of hand-built SQL++ over the generic HTTP
-connector. See
-[`docs/connector-deployment-research.md`](../docs/connector-deployment-research.md)
-for the architecture research this implementation follows; comments
-throughout the source point back to specific sections of it.
+A custom Boomi connector for Couchbase, built with the Boomi Connector SDK
+(2.31.0) and the Couchbase Java SDK (3.12.2).
 
-## Why this exists
+Each document reports its own success or failure, so a failed write can't be
+mistaken for a success.
 
-This connector was extracted from a larger Boomi CDC platform project, where
-Couchbase was originally reached through Boomi's generic HTTP connector:
-N1QL statements built as request bodies, POSTed to the Query REST endpoint
-(a `CB-SQLPP-Execute` operation in that platform's process definitions).
-That path has a real, documented failure mode --
-`assertQuerySuccess.groovy` exists only because **Couchbase returns HTTP 200
-on a failed statement**, so without that Data Process step the Try/Catch in
-the process never fires and a lost batch advances the CDC cursor anyway.
+## Contents
 
-This connector removes that whole class of bug by talking to Couchbase
-through its own SDK: KV operations report success/failure per document
-(there is no "200 with an error body" to mis-parse), and the query path uses
-real bind parameters instead of string-built SQL++.
+- [Operations](#operations)
+- [Connection settings](#connection-settings)
+- [Operation settings](#operation-settings)
+- [Runtime properties](#runtime-properties)
+- [Mutations from the data](#mutations-from-the-data)
+- [Certificates and TLS](#certificates-and-tls)
+- [Build](#build)
+- [Couchbase permissions](#couchbase-permissions)
 
-## What's implemented
+## Operations
 
-| Boomi operation type | Class | Couchbase mechanism |
-|---|---|---|
-| Browse | `CouchbaseBrowser` | `system:keyspaces` for object types, `system:indexes` for index metadata, `ConnectionTester` for Test Connection |
-| CREATE (sink) | `CouchbaseCreateOperation` | KV `insert` -- an existing key fails that document rather than overwriting it |
-| UPDATE (sink) | `CouchbaseUpdateOperation` | KV `replace` -- a missing key fails that document rather than creating it |
-| UPSERT (sink) | `CouchbaseUpsertOperation` | KV `upsert`, neither check |
-| DELETE (sink) | `CouchbaseDeleteOperation` | KV `remove`; "already deleted" is idempotent-success by default |
-| GET (source) | `CouchbaseGetOperation` | KV `get` by document key |
-| QUERY (source) | `CouchbaseQueryOperation` | Parameterized SQL++, `adhoc(false)`, filter tree translated to bind parameters (never string-concatenated) |
+- **CREATE**: inserts a new document. Fails if the key already exists, unless **Raise on Key Already Exists** is off.
+- **UPSERT**: inserts the document, or replaces it if the key already exists.
+- **INFER_FROM_DOCUMENT_PROPERTY**: applies insert, update, delete, or upsert based on each document's change type. See [Mutations from the data](#mutations-from-the-data).
+- **GET**: reads one document by its key.
+- **UPDATE**: replaces an existing document. Fails if the key doesn't exist.
+- **DELETE**: removes a document. A missing key counts as success, unless **Raise on Key Not Found** is on.
+- **QUERY**: runs a filtered SQL++ query and returns whole documents.
 
-CREATE / UPDATE / UPSERT share `CouchbaseWriteOperation`: they differ only in
-the KV verb and in which existence mismatch they treat as an error.
+## Connection settings
 
-### Inferring the mutation from the data
+| Field | What it does |
+|---|---|
+| Connection String | The cluster address. Use `couchbases://` for TLS. |
+| Auth Type | **Basic** (username and password) or **Client Certificate authentication**. |
+| Username, Password | Used with Basic auth. The password is stored encrypted. |
+| Client Certificate | A private certificate, with its key. Used with Client Certificate authentication. |
+| Use SSL | Turns TLS on. Required for either certificate option. |
+| Certificate | The CA certificate that signed the Couchbase server certificate. Optional. Leave it empty to use the default trust. |
+| Bucket | The default bucket for every operation on this connection. |
+| KV, Query, and Connect timeouts | Connection-wide defaults. A single operation can set its own KV timeout. |
+| Retry Strategy | How the SDK retries transient failures. |
 
-Set **Infer Mutation From Property** to the name of a Dynamic Document Property
-carrying each document's CDC change type, and one connector shape handles a
-mixed stream: `c`/`i` insert, `u` replace, `d` remove, `r` (snapshot) upsert.
-The shape's own operation becomes just an entry point. An unrecognised value
-fails that document rather than defaulting -- turning an unknown change type
-into an upsert would invent writes out of a malformed feed.
+## Operation settings
 
-Changes for the **same key are applied in input order**; concurrency is kept
-only across different keys. This is load-bearing, not a nicety: a CDC batch
-carrying insert-then-update-then-delete for one row, run flat out, reliably
-leaves the row present with its pre-update body because the delete and the
-update both lose the race to the insert. That was a real defect, caught by
-`scripts/verify-connector-infer.sh` before it was fixed.
+| Field | What it does |
+|---|---|
+| Scope, Collection | The target scope and collection. |
+| Durability Level | KV durability for writes. |
+| Document ID Field | The document field that holds the key. |
+| Expiration (seconds) | Document expiry on write. |
+| Raise on Key Already Exists | Create only. Fails a document whose key already exists. |
+| Raise on Key Not Found | Delete only. Fails a document whose key is missing. |
+| Mutation Type Document Property Name | Names the document property that carries the change type. See [Mutations from the data](#mutations-from-the-data). |
+| Target Document Structure | A sample JSON document that defines the object's shape. |
 
-### Transactions
+## Runtime properties
 
-**Use Transaction** runs the whole batch as one Couchbase distributed ACID
-transaction -- including a mixed batch of inferred inserts, replaces and
-removes. It is off by default, and the default is right for idempotent CDC.
-What it trades away, all enforced by the implementation rather than just
-documented:
+These can be set at runtime, so a parent process can point an operation at a
+different target:
 
-- **Partial success stops existing.** Every document gets the same verdict.
-- **Writes become sequential.** A `TransactionAttemptContext` is not safe to
-  drive from several threads, so Batch Concurrency is ignored.
-- **Durability moves** to the transaction, via `TransactionOptions`.
-- **An ambiguous commit is reported as failure**, not success. The only honest
-  answer when `TransactionCommitAmbiguousException` is thrown is that it is
-  unknown.
+- **Bucket**
+- **Scope**
+- **Collection**
 
-The Couchbase `Cluster` is cached per connection identity in a
-`ConnectorCache` subclass (`CouchbaseClusterCache`) and lives for the Atom
-JVM's lifetime -- see that class's Javadoc for why it has to disconnect
-explicitly rather than rely on any cache-eviction callback (there isn't
-one).
+## Mutations from the data
 
-## What's *not* implemented (be aware before you rely on this)
+Set **Mutation Type Document Property Name** to a document property holding each
+document's CDC change type. One connector shape can then handle a mixed stream:
 
-- **Boomi's dedicated Delete SHAPE cannot reach `CouchbaseDeleteOperation`.**
-  The operation is implemented and correct, but a Delete shape needs Object IDs,
-  and with no ID parameters configured the platform tries to parse them out of
-  the input documents as XML and fails before the connector is called:
-  `ConnectorException: Object IDs are required` / `SAXParseException: Content is
-  not allowed in prolog`. Wiring it up needs a per-document Object ID parameter
-  on the shape, and boomictl's parameter vocabulary has no dynamic *document*
-  property source to bind one to. Deletes driven by **Infer Mutation From
-  Property** avoid this entirely -- they arrive as ordinary documents in an
-  UpdateRequest and never touch Boomi's ObjectId path -- which is how the
-  verification suite covers delete.
-- **No sub-document/partial update.** UPDATE replaces the whole document, and
-  there is no CAS field, so a read-modify-write against concurrent writers is
-  not safe here.
+| Value | Action |
+|---|---|
+| `INSERT` | Insert. Fails if the key already exists. |
+| `REPLACE` | Replace. Fails if the key doesn't exist. |
+| `UPSERT` | Insert or replace, whether or not the key exists. |
+| `DELETE` | Remove the document. |
 
-- **Query filter operators**: `CouchbaseQueryOperation.mapOperator()` only
-  handles `EQUALS`, `NOT_EQUALS`, `GREATER_THAN(_OR_EQUAL[S])`,
-  `LESS_THAN(_OR_EQUAL[S])`, and `LIKE`. It throws on anything else rather
-  than guessing. Boomi's canonical operator-id set for a connector-declared
-  filter has not been confirmed against a live Atom UI -- extend the switch
-  once you've seen what a real Query shape actually sends.
-- **Index-aware field picklists in the Browse UI.** `ObjectDefinitions`
-  exposes a `getOperationFields()` list (`com.boomi.connector.api.ui.
-  BrowseField`) that looks like the right place to surface "only fields
-  with a supporting index" as a picklist when building a Query shape.
-  `IndexMetadata` already loads everything needed (`system:indexes`
-  `index_key`/`condition`/`state`) -- wiring it into `BrowseField` is the
-  natural next step, just not done here.
-- **Selected-field projection.** Query always does `SELECT keyspace_alias.*`
-  (the whole document); `OperationContext#getSelectedFields()` is not yet
-  used to build a partial projection.
-- **No Listen operation.** This repo's CDC signal comes from Postgres, not
-  Couchbase, so only the sink (write-to-Couchbase) and a basic source
-  (read-from-Couchbase) directions were built.
+Values are case-insensitive, and surrounding spaces are ignored. A missing or
+unrecognized value fails that document. It is not treated as an upsert.
 
-## Building
+Changes to the **same key are applied in input order**. Concurrency applies
+only across different keys. This prevents an insert, update, and delete for one
+row from racing each other.
+
+## Certificates and TLS
+
+Certificate pickers list only components of their own type:
+
+- **Client Certificate** lists private certificates (components with a key).
+- **Certificate** lists public certificates (CA-only components).
+
+To verify the server, create a **Public Certificate (X.509)** component in Boomi
+for the CA that signed the server certificate, then select it in
+**Certificate**. To authenticate the client, select a private certificate in
+**Client Certificate** and set Auth Type to Client Certificate authentication.
+
+Both certificate options require **Use SSL**. Client certificate authentication
+also needs a `couchbases://` connection string.
+
+## Build
+
+The Gradle project is at the repository root:
 
 ```bash
-cd connector-couchbase
-gradle build    # or ./gradlew build once you've run `gradle wrapper` locally
+./gradlew distZip
 ```
 
-`build.gradle` resolves the Connector SDK from the **public** S3-hosted
-Maven repo Boomi publishes releases to
-(`https://boomisdk.s3.amazonaws.com/releases`) -- no partner account or
-special credentials needed to build, only to *upload* the result (see
-Deploying). Pinned versions live in `gradle.properties`; they were verified
-present in that repo's `maven-metadata.xml` and this project's Java sources
-were **compiled and type-checked against the actual downloaded jars**
-(`connector-sdk-api` 2.31.0, `connector-sdk-util` 2.31.0, `common-sdk`
-1.1.11, `boomi-util` 3.0.14, `java-client`/`core-io` 3.12.2) as part of
-writing them -- this is real, verified API usage, not guessed from
-documentation alone.
+Dependencies come from Boomi's public SDK repository
+(`https://boomisdk.s3.amazonaws.com/releases`), so building needs no partner
+account. Versions are pinned in `gradle.properties`.
 
-`gradle build` packages `build/distributions/*.zip`:
-`META-INF/connector-config.xml`, `META-INF/connector-descriptor.xml`, and
-`META-INF/MANIFEST.MF` (the plain, standard-header manifest the upload
-endpoint itself reads -- see "Deploying") all at the archive root's
-`META-INF/`, this connector's classes plus every runtime dependency
-(Couchbase SDK, Reactor, its shaded Netty/Jackson) under `lib/`. Both
-`connector-config.xml` *and* `connector-descriptor.xml` have to be directly
-under `META-INF/` in the outer zip -- confirmed the hard way, see
-"Deploying" below; a jar-classpath copy of `connector-descriptor.xml`
-alone is not enough for this specific endpoint, whatever the Atom's own
-loader would have accepted. `strictClassLoading="true"` in
-`connector-config.xml` means all of that rides inside the CAR instead of
-resolving against the Atom's own `/lib` -- see the research doc, section 4,
-for why that matters specifically for Couchbase's shaded Netty.
+The archive is written to `build/distributions/` and contains:
 
-## Deploying
+- `META-INF/connector-descriptor.xml`, `META-INF/connector-config.xml`, and
+  `META-INF/MANIFEST.MF`. The upload requires the descriptor at this location.
+- `lib/`: the connector's classes and their runtime dependencies. The connector
+  config sets `strictClassLoading="true"`, so these load from the archive.
 
-**Status: step 1 done.** This connector was uploaded to Couchbase's own
-Boomi partner account (`couchbase-IA7NMW`) via `scripts/publish_connector.py`
-on 2026-09-08 and confirmed live with a `200` from the Connector Deployment
-API:
+If Gradle can't download dependencies (for example, a `PKIX` certificate error
+behind a corporate proxy), assemble the archive by hand. Compile
+`src/main/java` with `javac --release 8` against the SDK jar, then package the
+classes, the dependency jars, and the three `META-INF` files with `jar` and `zip`.
 
-```
-name:               Couchbase Connector
-groupType:          couchbase-IA7NMW-couchb
-classificationType: couchbase-IA7NMW-couchb-dev   <- use this as connectorType
-                                                       when building a Connection
-classification:     dev
-version:            1
-visibility:         PRIVATE                        <- no Boomi approval needed
-strictClassLoading: true
-connectorSDKVersion: 2.31.0
-```
+## Couchbase permissions
 
-`classificationType` is the connector's opaque, permanent API identifier
-(same role as the built-in connectors `python3 -m boomictl connectors`
-lists) -- that's the value a Connection component's `connectorType` needs.
-Note that `boomictl connectors` itself does *not* show this connector even
-now; that command queries a different, standard-Platform-API listing that
-apparently doesn't reflect custom private SDK connectors, at least not
-immediately -- it is not evidence of anything having gone wrong.
+Give the connector's Couchbase user:
 
-**What getting there actually took**, since it differs from what the
-research doc and the reference connector project implied:
+- **Query Select** on the target bucket, scopes, and collections.
+- **Query System Catalog**. Browse reads `system:keyspaces` and `system:indexes`
+  with the connection's credentials, and fails without this role.
+- The KV roles for the operations you use: Upsert, Delete, and Get.
 
-- The endpoint is `POST /{accountId}/ConnectorArchive/upload`,
-  `multipart/form-data`, field `connectorArchive` (+ optional
-  `sha256Checksum`) -- confirmed from developer.boomi.com's API reference,
-  not from a worked example (none was found).
-- **First attempt** (hand-rolled `urllib`, 120s socket timeout): the ~30MB
-  upload outlived the read timeout waiting for the server's response.
-  Re-running with a longer timeout (600s) was safe -- the failed attempt
-  never got far enough to create anything server-side.
-- **Second attempt**: a real `500` --
-  `"Could not find any valid connector descriptor file. Expecting config
-  file to be located at META-INF/connector-descriptor.xml in the archive
-  file."` This is what actually pinned down the archive layout above; the
-  reference connector's `build.gradle` only explicitly copies
-  `connector-config.xml` into `META-INF/` and relies on
-  `connector-descriptor.xml` merely riding inside its jar's classpath
-  resources, which this endpoint's own archive-layout check does not
-  accept. `build.gradle` here now copies both.
-- **Third attempt**: `200`, the JSON above.
-
-Remaining steps, not yet attempted:
-
-1. Share it as a Resource to the account group containing your child
-   account(s) -- documented only as a UI procedure
-   (Settings > Account Groups > Resources tab); whether the `AccountGroup`
-   Platform API's `Resources` array accepts this programmatically is the
-   one thing the research doc flags as genuinely unverified.
-2. Deploy the Atom container from the **RHEL** variant
-   (`boomi/atom:...-rhel`), not Alpine -- Couchbase's Netty native
-   transport needs glibc and will fail to bootstrap on musl.
-3. Build an actual Connection component against
-   `classificationType: couchbase-IA7NMW-couchb-dev` and exercise Browse /
-   Upsert / Query for real -- nothing above proves the *connector's own
-   code* is correct at runtime, only that the archive was accepted and
-   registered.
-
-## RBAC on the Couchbase user
-
-Grant this connector's Couchbase user:
-
-- **Query Select** on the target bucket/scope/collection(s),
-- **Query System Catalog** (Browse reads `system:indexes` and
-  `system:keyspaces` -- without this role, Browse fails outright, since it
-  always runs against this same connection, on the Atom, per
-  `requireConnectionForBrowse="true"`),
-- the KV roles needed for whichever of Upsert/Delete/Get you actually use.
-
-Do **not** grant **Query Use Sequential Scans**, and do **not** create a
-primary index on production keyspaces. With both withheld, a Query
-operation whose filter has no supporting secondary index *fails* instead of
-silently falling back to a full scan -- a structural guardrail enforced at
-the database layer, not just in this connector's code. `CouchbaseBrowser`
-logs a warning at Browse time if a keyspace has no secondary index at all,
-but the RBAC grants are what actually make full scans impossible.
-
-## Credentials per child account
-
-Set a placeholder password on the shared connector template; override the
-real one per environment via the Platform API's `EnvironmentExtensions`
-object (`usesEncryption=true`, `encryptedValueSet=true`), through the
-Partner API's `overrideAccount` against each child -- see the research doc,
-section 5. No real credential should live in the connection component
-that gets shared to every child account.
+Don't grant **Query Use Sequential Scans**, and don't create a primary index on
+production keyspaces. Then a Query with no supporting secondary index fails
+instead of scanning every document. Browse logs a warning when a keyspace has no
+secondary index.
